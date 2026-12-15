@@ -103,7 +103,7 @@ for %j in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
 
     # If ledge.efi returns with rc=0, just log and exit
     echo ledge.efi launched successfully (rc=0). >> %logfile%
-    exit 0
+    exit /b 0
   endif
 endfor
 
@@ -118,4 +118,4 @@ if exist \acs_tests\app\network_boot_in_progress.flag then
   rm \acs_tests\app\network_boot_in_progress.flag
 endif
 echo > \acs_tests\app\network_boot_failed.flag
-exit 0
+exit /b 0

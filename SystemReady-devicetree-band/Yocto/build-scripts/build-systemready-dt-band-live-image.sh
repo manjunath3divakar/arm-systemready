@@ -16,18 +16,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-set -x
-TOP_DIR=`pwd`
-pushd $TOP_DIR/meta-woden
+set -ex
+cd meta-woden
 kas shell kas/woden.yml --command "bitbake llvm-native && bitbake rust-native && bitbake glibc && bitbake glibc-locale && bitbake qemu-system-native && bitbake cargo-native && bitbake linux-yocto && bitbake woden-image"
-if [ $? -eq 0 ]; then
-    if [ -f $TOP_DIR/meta-woden/build/tmp/deploy/images/genericarm64/woden-image-genericarm64.rootfs.wic ]; then
-      cd $TOP_DIR/meta-woden/build/tmp/deploy/images/genericarm64
-      rm systemready-dt_acs_live_image.wic.xz 2> /dev/null
-      cp woden-image-genericarm64.rootfs.wic systemready-dt_acs_live_image.wic
-      xz -T0 -z systemready-dt_acs_live_image.wic
-      echo "The built image is at $TOP_DIR/meta-woden/build/tmp/deploy/images/genericarm64/systemready-dt_acs_live_image.wic.xz"
-    fi
+cd build/tmp/deploy/images/genericarm64
+image=woden-image-genericarm64.rootfs.wic
+archive=systemready-dt_acs_live_image.wic.xz
+if [ ! -s "$image" ]; then
+    echo "Expected a nonempty image at $PWD/$image" >&2
+    exit 1
 fi
-popd
 
+# Publish the archive only after compression completes successfully.
+tmp_archive=$(mktemp "$archive.XXXXXX")
+trap 'rm -f -- "$tmp_archive"' EXIT
+xz -T0 -c -- "$image" > "$tmp_archive"
+chmod --reference="$image" "$tmp_archive"
+mv -f -- "$tmp_archive" "$archive"
+echo "The built image is at $PWD/$archive"

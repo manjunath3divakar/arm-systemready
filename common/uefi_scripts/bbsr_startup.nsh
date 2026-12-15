@@ -18,6 +18,39 @@
 
 echo -off
 
+# The SR band keeps its existing configuration path below.
+set -v dt_bbsr_image 0
+for %x in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
+    if exist FS%x:\yocto_image.flag then
+        set -v dt_fs FS%x:
+        set -v dt_bbsr_image 1
+        if not exist FS%x:\acs_tests\app\dt_run_config.nsh then
+            echo "DT run configuration loader is missing."
+            exit /b 1
+        endif
+        FS%x:\acs_tests\app\dt_run_config.nsh FS%x: bbsr
+        if not %lasterror% == 0 then
+            exit /b 1
+        endif
+        if "%dt_bbsr_sct%" == "0" and "%dt_bbsr_fwts%" == "0" and "%dt_bbsr_tpm%" == "0" then
+            echo "No BBSR tests selected."
+            if exist %dt_fs%\acs_tests\app\dt_bbsr_config_seen.flag then
+                rm %dt_fs%\acs_tests\app\dt_bbsr_config_seen.flag
+            endif
+            if exist %dt_fs%\acs_tests\bbr\bbsr_inprogress.flag then
+                echo "Finishing Secure Boot cleanup for the interrupted BBSR run."
+                echo "" > %dt_fs%\acs_tests\bbr\clear_secureboot.flag
+                rm %dt_fs%\acs_tests\bbr\bbsr_inprogress.flag
+                reset
+            endif
+            exit /b 0
+        endif
+        echo "" > %dt_fs%\acs_tests\bbr\bbsr_inprogress.flag
+        goto ProfileReady
+    endif
+endfor
+:ProfileReady
+
 #UpdateVars.efi is present only in the SystemReady-devicetree-band ACS image
 #The below block for UpdateVars shall be executed only for SystemReady-devicetree-band
 for %q in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
@@ -59,6 +92,10 @@ for %q in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
             echo "Provision the secureboot keys manually and choose this option again in the grub menu"
             echo " "
             echo "The system will reset in 20 seconds"
+            if "%dt_bbsr_image%" == "1" then
+                rm %dt_fs%\acs_tests\bbr\bbsr_inprogress.flag
+                rm %dt_fs%\acs_tests\app\dt_bbsr_config_seen.flag
+            endif
             #Stall for 20 seconds
             stall 2000000
             reset
@@ -67,6 +104,12 @@ for %q in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
 endfor
 
 :StartTest
+if "%dt_bbsr_image%" == "1" then
+    if "%dt_bbsr_sct%" == "0" then
+        goto BootBbsrLinux
+    endif
+    goto DoneParser
+endif
 # Run the config parser
 for %b in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
     if exist FS%b:\acs_tests\parser\Parser.efi then
@@ -120,6 +163,12 @@ for %i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
     endif
 endfor
 
+:BootBbsrLinux
+if "%dt_bbsr_image%" == "1" then
+    if exist %dt_fs%\acs_tests\bbr\bbsr_inprogress.flag then
+        rm %dt_fs%\acs_tests\bbr\bbsr_inprogress.flag
+    endif
+endif
 # Boot Linux with SecureBoot enabled
 echo "Booting Linux (SecureBoot)"
 for %l in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
@@ -134,7 +183,11 @@ for %l in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
         FS%l:
         cd FS%l:\
         # Below command is placeholder that is populated with working parameters during SystemReady DT ACS build
-        Image LABEL=BOOT secureboot
+        if "%dt_selection_enabled%" == "1" then
+            Image LABEL=BOOT initcall_blacklist=psci_checker secureboot
+        else
+            Image LABEL=BOOT secureboot
+        endif
     endif
 endfor
 echo "Image not found"

@@ -19,7 +19,7 @@
 # Spin-table usage checker for SystemReady DeviceTree ACS.
 #
 # Usage:
-#   ./spin_table_checker.sh /mnt/acs_results_template/acs_results/uefi_dump/ebbr_profile_table.log
+#   ./spin_table_checker.sh /mnt/acs_results_template/acs_results/uefi_dump/ebbr_profile_table.log [dmesg-log]
 #
 # Return codes:
 #   0 = PASS/SKIP/WARNING  No spin-table/cpu-release-addr found, test skipped,
@@ -30,7 +30,7 @@ set +e
 
 LINUX_TOOLS="/mnt/acs_results_template/acs_results/linux_tools"
 UEFI_DIR="/mnt/acs_results_template/acs_results/uefi"
-DMESG_LOG="/mnt/acs_results_template/acs_results/linux_dump/dmesg.log"
+DMESG_LOG="${2:-/mnt/acs_results_template/acs_results/linux_dump/dmesg.log}"
 OUT="$LINUX_TOOLS/spin_table_checker.log"
 
 EBBR_LOG="$1"

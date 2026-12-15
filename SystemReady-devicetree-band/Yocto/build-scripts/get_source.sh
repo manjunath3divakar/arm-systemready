@@ -140,6 +140,7 @@ copy_recipes()
     cp $COMMON_DIR_PATH/uefi_scripts/*.nsh $TOP_DIR/meta-woden/recipes-acs/bootfs-files/files/.
     mv $TOP_DIR/meta-woden/recipes-acs/bootfs-files/files/startup_dt.nsh $TOP_DIR/meta-woden/recipes-acs/bootfs-files/files/startup.nsh
     cp $COMMON_DIR_PATH/config/*.txt $TOP_DIR/meta-woden/recipes-acs/bootfs-files/files/.
+    cp "$COMMON_DIR_PATH/config/acs_run_config_dt.cfg" "$TOP_DIR/meta-woden/recipes-acs/bootfs-files/files/"
 
     echo "SystemReady DT ACS" >> "$SYSTEMREADY_COMMIT_LOG"
     echo "    URL(systemready-acs) = $(git remote get-url origin)" >> "$SYSTEMREADY_COMMIT_LOG"

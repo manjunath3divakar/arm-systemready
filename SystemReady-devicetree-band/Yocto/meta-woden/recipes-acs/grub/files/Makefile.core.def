@@ -1,0 +1,7 @@
+AutoGen definitions Makefile.tpl;
+
+module = {
+  name = dt_psci_arg;
+  common = contrib/systemready/dt_psci_arg.c;
+  enable = arm64_efi;
+};
