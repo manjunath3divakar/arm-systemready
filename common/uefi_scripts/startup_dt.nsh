@@ -19,221 +19,215 @@
 echo -off
 connect -r
 
+# Resolve the DT boot partition once, including when reset returns to the Shell.
 for %x in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
-  if exist FS%x:\acs_tests\bbr\boot_tolinuxprompt.flag then
-      echo "Secure Boot just cleared. Skipping ACS tests and booting Linux..."
-      goto BootLinux
-  endif
-endfor
-
-#Start HTTPs Boot from uefi shell
-for %h in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
-  if exist FS%h:\acs_tests\app\https_boot_pending.flag then
-    FS%h:
-    echo "HTTPS/HTTP network boot requested, launching https_boot.nsh..."
-
-    if exist \acs_tests\app\https_boot.nsh then
-      rm \acs_tests\app\https_boot_pending.flag
-      \acs_tests\app\https_boot.nsh
-    else
-      echo "[ERROR] https_boot.nsh not found under FS%h:\acs_tests\app\"
-      goto BootLinux
+    if exist FS%x:\yocto_image.flag then
+        set -v dt_fs FS%x:
+        goto FoundDT
     endif
-
-    goto DoneHTTPSBootCheck
-  endif
 endfor
-:DoneHTTPSBootCheck
+echo "DT ACS boot partition not found."
+exit /b 1
 
-for %f in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
-  if exist FS%f:\acs_tests\app\network_boot_failed.flag then
-    echo "HTTPS network boot previously failed. Cleaning flag and booting Linux..."
+:FoundDT
+%dt_fs%
+cd \
+# Complete a previous BBSR transaction before starting another profile.
+if exist \acs_tests\bbr\boot_tolinuxprompt.flag then
+    echo "Secure Boot just cleared. Booting Linux to the prompt."
+    # Never block the cleanup handoff on a missing or malformed config.
+    set -v dt_selection_enabled 1
+    set -v dt_psci 0
+    if exist \EFI\BOOT\DtRunConfig.efi then
+        set -v dt_cleanup_config %dt_fs%\acs_tests\config\acs_run_config_dt.cfg
+        if exist \acs_tests\app\dt_bbsr_config_seen.flag then
+            set -v dt_cleanup_config %dt_fs%\acs_tests\app\dt_bbsr_config_snapshot.cfg
+            if not exist %dt_cleanup_config% then
+                echo "Active BBSR configuration is missing. Continuing to the Linux prompt."
+                goto BootLinux
+            endif
+        else
+            if exist %dt_cleanup_config%.pending then
+                goto BootLinux
+            endif
+        endif
+        %dt_fs%\EFI\BOOT\DtRunConfig.efi %dt_cleanup_config%
+        if not %lasterror% == 0 then
+            set -v dt_selection_enabled 1
+            set -v dt_psci 0
+        else
+            if "%dt_selection_enabled%" == "1" then
+                set -v dt_psci 0
+            endif
+        endif
+    endif
     goto BootLinux
-  endif
-endfor
-
-for %x in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
-  if exist FS%x:\acs_tests\app\network_boot_success.flag then
-    echo "HTTPS network boot previously completed. Skipping ACS tests and booting Linux..."
-    goto BootLinux
-  endif
-endfor
-
-for %y in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
-  if exist FS%y:\acs_tests\app\network_boot_in_progress.flag then
-    echo "WARNING: network_boot_in_progress flag found. Network boot failed,  please check logs, booting Linux..."
-    goto BootLinux
-  endif
-endfor
-
-# Clearing Secure Boot Key
-for %d in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
-    if exist FS%d:\acs_tests\bbr\clear_secureboot.flag then
-        FS%d:
-        cd \acs_tests\app
-        # Get SecureBoot value
-        setvar SecureBoot > secure.state
-        # Fallback to default value (assume disabled unless parsed as '01')
-        echo "00" >v secure_boot_on
-        # parse the value
-        parse secure.state 01 1 -s 0 >v secure_boot_on
-        echo "Detected SecureBoot value:"
-        setvar SecureBoot
-        # Proceed only if Secure Boot is enabled (01)
-        if %secure_boot_on% == 01 then
-            echo "Secure Boot is ENABLED. Clearing PK..."
-            if exist UpdateVars.efi and exist NullPK.auth then
-                UpdateVars PK NullPK.auth
-                if %lasterror% == 0 then
-                    echo "PK cleared successfully."
-                    echo "Secure Boot value:"
-                    setvar SecureBoot
-                else
-                    echo "UpdateVars.efi failed. Please verify NullPK.auth and platform state."
-                endif
+endif
+if exist \acs_tests\bbr\clear_secureboot.flag then
+    cd \acs_tests\app
+    # Get SecureBoot value
+    setvar SecureBoot > secure.state
+    # Fallback to default value (assume disabled unless parsed as '01')
+    echo "00" >v secure_boot_on
+    # parse the value
+    parse secure.state 01 1 -s 0 >v secure_boot_on
+    echo "Detected SecureBoot value:"
+    setvar SecureBoot
+    # Proceed only if Secure Boot is enabled (01)
+    if %secure_boot_on% == 01 then
+        echo "Secure Boot is ENABLED. Clearing PK..."
+        if exist UpdateVars.efi and exist NullPK.auth then
+            UpdateVars PK NullPK.auth
+            if %lasterror% == 0 then
+                echo "PK cleared successfully."
+                echo "Secure Boot value:"
+                setvar SecureBoot
             else
-                echo "ERROR: UpdateVars.efi or NullPK.auth not found in acs_tests\app"
+                echo "UpdateVars.efi failed. Please verify NullPK.auth and platform state."
             endif
         else
-            echo "Secure Boot is already DISABLED (Setup Mode)... skipping PK clearance."
+            echo "ERROR: UpdateVars.efi or NullPK.auth not found in acs_tests\app"
         endif
-        # cleanup and reboot
-        rm \acs_tests\bbr\clear_secureboot.flag
-        echo > \acs_tests\bbr\boot_tolinuxprompt.flag
-        echo "System will reboot in 5 seconds..."
-        stall 500000
-        reset
+    else
+        echo "Secure Boot is already DISABLED (Setup Mode)... skipping PK clearance."
     endif
-endfor
+    # cleanup and reboot
+    rm \acs_tests\bbr\clear_secureboot.flag
+    echo > \acs_tests\bbr\boot_tolinuxprompt.flag
+    echo "System will reboot in 5 seconds..."
+    stall 500000
+    reset
+endif
 
-# check if BBSR SCT in progress, if yes resume the run.
-for %b in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
-    if exist FS%b:\acs_tests\bbr\bbsr_inprogress.flag then
-        echo "BBSR compliance testing in progress, Resuming ..."
-        echo " "
-        FS%b:\EFI\BOOT\bbsr_startup.nsh
-    endif
-endfor
+if exist \acs_tests\bbr\bbsr_inprogress.flag then
+    echo "Resuming BBSR compliance testing."
+    %dt_fs%\EFI\BOOT\bbsr_startup.nsh
+    exit /b %lasterror%
+endif
 
-# Run the SCT test
-for %i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
-    if exist FS%i:\acs_tests\bbr\SctStartup.nsh then
-        echo " "
-        echo "Running SCT test"
-        FS%i:\acs_tests\bbr\SctStartup.nsh %1
-        goto DoneSCT
-    endif
-endfor
-:DoneSCT
+if not exist \acs_tests\app\dt_run_config.nsh then
+    echo "DT run configuration loader is missing."
+    exit /b 1
+endif
+%dt_fs%\acs_tests\app\dt_run_config.nsh %dt_fs% normal
+if not %lasterror% == 0 then
+    exit /b 1
+endif
 
-# Run the Capsule dump
-for %e in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
-    if exist FS%e:\acs_results_template\acs_results then
-        FS%e:
-        cd FS%e:\acs_results_template\acs_results
-        if not exist app_output then
-            mkdir app_output
-        endif
-        cd app_output
-        if exist CapsuleApp_FMP_protocol_info.log and exist CapsuleApp_ESRT_table_info.log then
-            echo "CapsuleApp already run"
+if "%dt_network_boot%" == "1" then
+    if exist %dt_fs%\acs_tests\app\https_boot_pending.flag then
+        if exist %dt_fs%\acs_tests\app\https_boot.nsh then
+            rm %dt_fs%\acs_tests\app\https_boot_pending.flag
+            %dt_fs%\acs_tests\app\https_boot.nsh
         else
-            if exist FS%e:\acs_tests\app\CapsuleApp.efi then
-                echo "Running capsule app dump "
-                FS%e:\acs_tests\app\CapsuleApp.efi -P > CapsuleApp_FMP_protocol_info.log
-                FS%e:\acs_tests\app\CapsuleApp.efi -E > CapsuleApp_ESRT_table_info.log
-                goto DoneApp
-            endif
+            echo "Network boot requested, but https_boot.nsh is missing."
+        endif
+        goto BootLinux
+    endif
+    if exist %dt_fs%\acs_tests\app\network_boot_failed.flag then
+        goto BootLinux
+    endif
+    if exist %dt_fs%\acs_tests\app\network_boot_success.flag then
+        goto BootLinux
+    endif
+    if exist %dt_fs%\acs_tests\app\network_boot_in_progress.flag then
+        goto BootLinux
+    endif
+endif
+
+if "%dt_ebbr_sct%" == "1" and exist %dt_fs%\acs_tests\bbr\SctStartup.nsh then
+    echo "Running SCT test"
+    %dt_fs%\acs_tests\bbr\SctStartup.nsh %1
+endif
+
+if "%dt_capsule_info%" == "1" and exist %dt_fs%\acs_tests\app\CapsuleApp.efi then
+    %dt_fs%
+    cd \acs_results_template\acs_results
+    if not exist app_output then
+        mkdir app_output
+    endif
+    cd app_output
+    if exist CapsuleApp_FMP_protocol_info.log and exist CapsuleApp_ESRT_table_info.log then
+        echo "CapsuleApp already run"
+    else
+        %dt_fs%\acs_tests\app\CapsuleApp.efi -P > CapsuleApp_FMP_protocol_info.log
+        %dt_fs%\acs_tests\app\CapsuleApp.efi -E > CapsuleApp_ESRT_table_info.log
+    endif
+endif
+
+if "%dt_uefi_debug%" == "1" then
+    if exist %dt_fs%\acs_tests\debug\debug_dump.nsh then
+        echo "Running UEFI debug dump"
+        %dt_fs%\acs_tests\debug\debug_dump.nsh
+    endif
+else
+    # These Linux checks need individual firmware observations on this boot.
+    if "%dt_dtb_alignment%" == "1" or "%dt_runtime_mapping%" == "1" or "%dt_reserved_memory%" == "1" then
+        %dt_fs%
+        cd \acs_results_template\acs_results
+        if not exist uefi_dump then
+            mkdir uefi_dump
+            echo Partial > uefi_dump\dt_partial_dump.flag
+        endif
+        if "%dt_dtb_alignment%" == "1" then
+            dmem > uefi_dump\dmem.log
+        endif
+        if "%dt_runtime_mapping%" == "1" or "%dt_reserved_memory%" == "1" then
+            memmap > uefi_dump\memmap.log
         endif
     endif
-endfor
-:DoneApp
+endif
 
-# Run the DebugDump 
-for %p in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
-    if exist FS%p:\acs_tests\debug\debug_dump.nsh then
-        echo " "
-        echo "Running debug dump"
-        FS%p:\acs_tests\debug\debug_dump.nsh
-        goto DoneDebug
+if "%dt_bsa_uefi%" == "1" and exist %dt_fs%\acs_tests\bsa\bsa.nsh then
+    echo "Running BSA test"
+    %dt_fs%\acs_tests\bsa\bsa.nsh
+endif
+
+if "%dt_pfdi%" == "1" and exist %dt_fs%\acs_tests\pfdi\pfdi.nsh then
+    echo "Running PFDI test"
+    %dt_fs%\acs_tests\pfdi\pfdi.nsh
+endif
+
+if "%dt_uefi_ping%" == "1" and exist %dt_fs%\acs_tests\debug\pingtest.nsh then
+    %dt_fs%
+    cd \acs_results_template\acs_results
+    if not exist network_logs then
+        mkdir network_logs
     endif
-endfor
-:DoneDebug
-
-# Run the BSA test
-for %j in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
-    if exist FS%j:\acs_tests\bsa\bsa.nsh then
-        echo " "
-        echo "Running BSA test"
-        FS%j:\acs_tests\bsa\bsa.nsh
-        goto Donebsa
+    cd network_logs
+    echo "Running ping test..."
+    ifconfig -r
+    echo "Waiting for network to come up..."
+    stall 2000000
+    echo "" > ping.log
+    ping 8.8.8.8 >> ping.log
+    type ping.log
+    %dt_fs%\acs_tests\debug\pingtest.nsh ping.log > pingtest.log
+    set -v pingreturn %lasterror%
+    type pingtest.log
+    if %pingreturn% == 0x0 then
+        echo "Ping test passed."
+    else
+        echo "Ping test failed."
     endif
-endfor
-:Donebsa
+endif
 
-# Run the PFDI test
-for %k in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
-    if exist FS%k:\acs_tests\pfdi\pfdi.nsh then
-        echo " "
-        echo "Running pfdi test"
-        FS%k:\acs_tests\pfdi\pfdi.nsh
-        goto Donepfdi
-    endif
-endfor
-:Donepfdi
-
-# Run the pingtest
-for %m in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
-    if exist FS%m:\acs_tests\debug\pingtest.nsh then
-        FS%m:
-        cd FS%m:\acs_results_template\acs_results
-        if not exist network_logs then
-            mkdir network_logs
-        endif
-        cd network_logs
-        echo "Running ping test..."
-        ifconfig -r
-        echo "Waiting for network to come up..."
-        stall 2000000
-        echo "" > ping.log
-        ping 8.8.8.8 >> ping.log
-        type ping.log
-        FS%m:\acs_tests\debug\pingtest.nsh ping.log > pingtest.log
-        set pingreturn %lasterror%
-        type pingtest.log
-        if %pingreturn% == 0x0 then
-            echo "Ping test passed."
-        else
-            echo "Ping test failed."
-        endif
-        goto DonePing
-    endif
-endfor
-:DonePing
-
-# Run the capsule update test
-for %r in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
-    if exist FS%r:\acs_tests\app\capsule_update.nsh then
-        echo " "
-        echo "Running capsule update test"
-        FS%r:\acs_tests\app\capsule_update.nsh
-        goto DoneCapsuleUpdate
-    endif
-endfor
-:DoneCapsuleUpdate
-
-goto BootLinux
+if "%dt_capsule_update%" == "1" and exist %dt_fs%\acs_tests\app\capsule_update.nsh then
+    echo "Running capsule update test"
+    %dt_fs%\acs_tests\app\capsule_update.nsh
+endif
 
 :BootLinux
-for %l in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
-    if exist FS%l:\Image and exist FS%l:\yocto_image.flag then
-        FS%l:
-        cd FS%l:\
-        echo " "
-        echo "Booting Linux"
-        Image LABEL=BOOT root=partuid
-        goto DoneImage
+%dt_fs%
+cd \
+echo "Booting Linux"
+if "%dt_selection_enabled%" == "1" then
+    if "%dt_psci%" == "1" then
+        Image LABEL=BOOT root=partuid psci_checker=enable
+    else
+        Image LABEL=BOOT root=partuid initcall_blacklist=psci_checker
     endif
-endfor
-
-:DoneImage
+else
+    Image LABEL=BOOT root=partuid
+endif
+exit /b %lasterror%

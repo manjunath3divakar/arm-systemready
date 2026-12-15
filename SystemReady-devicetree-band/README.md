@@ -154,6 +154,7 @@ This image comprises of 2 FAT file system partition recognized by UEFI: <br />
 │   │   ├── pfdi.efi
 │   │   ├── pfdi.nsh
 │   ├── config
+│   │   ├── acs_run_config_dt.cfg
 │   │   ├── acs_config.txt
 │   │   └── system_config.txt
 │   └── debug
@@ -250,6 +251,81 @@ incomplete pair is never trusted.
    - UEFI compliance run - SCT, BSA UEFI, PFDI UEFI [Capsule Update](https://github.com/chetan-rathore/arm-systemready/blob/main/docs/Automatic_Capsule_Update_guide.md)
    - Boots to Linux and run Linux compliance run - FWTS, BSA Linux
  - **BBSR Compliance (Automation)** : This option will run the SCT and FWTS tests required for BBSR compliance, perform a Linux secure boot, and, if a TPM is present, evaluate the measured boot log. For the verification steps of BBSR ACS, refer to the [BBSR ACS Verification](../docs/BBSR_ACS_Verification.md).
+
+### Select which DT tests run
+
+The GRUB entry **Configure DT tests** (hotkey `t`) and a host text editor
+both edit `acs_tests/config/acs_run_config_dt.cfg` on the `BOOT_ACS`
+partition. For unattended runs, let the GRUB timeout start the default
+automation.
+
+#### Use the GRUB checklist
+
+Press `t` at the image's GRUB menu. Use the following keys on the firmware
+text console or serial terminal.
+
+| Key | Action |
+| --- | --- |
+| `1`, `2`, `3` or Left/Right | Show normal DT, BBSR or SCMI stages |
+| Up/Down or `k`/`j` | Move to a stage |
+| Space or Enter | Toggle the highlighted stage |
+| `a` / `n` | Select all / clear all stages in the displayed group |
+| `m` | Switch between Standard and Custom automation |
+| `s` | Save the file and return to GRUB |
+| `q` or Esc | Discard edits and return to GRUB |
+
+For example, starting in Standard, press `2` to see **BBSR SCT**, **BBSR
+FWTS** and **BBSR TPM**. Press Down once and Space to clear FWTS. Press
+`s`, then choose **BBSR Compliance (Automation)**. This selects SCT and
+the TPM measured-boot check for that entry. TPM evaluation requires a TPM.
+The first edit from Standard enables Custom and carries over the effective
+selections for every group. An edit made in BBSR therefore preserves the
+normal DT and SCMI stage selections.
+
+If power is interrupted while saving, reopen **Configure DT tests**. It
+restores the previous validated config from `acs_run_config_dt.cfg.bak`
+before displaying the stages. Fresh runs wait for recovery while
+`acs_run_config_dt.cfg.pending` exists. A run already in progress uses
+its saved selection.
+
+#### Edit the config on a host
+
+Mount the partition labelled `BOOT_ACS` on the host and open
+`acs_tests/config/acs_run_config_dt.cfg` in a text editor. Set
+`dt_selection_enabled=0` to use the standard automation. Set it to `1`
+to run only the stages marked `1` for the boot entry you choose.
+
+For example, to run only Linux ethtool and the block-device check, change
+these three lines in the shipped file and leave the other stage switches at
+zero.
+
+```text
+set dt_selection_enabled=1
+set dt_ethtool=1
+set dt_block_io=1
+```
+
+Save the file, unmount the partition, and boot the image. The default
+`bbr/bsa` entry reads the file automatically before SCT. BBSR reads the
+same file when you choose **BBSR Compliance (Automation)**, and the SCMI
+switch applies to **SCMI Compliance**. Direct Linux boots also use this
+file. If GRUB encounters an invalid selection for a direct Linux boot, it
+boots Linux with ACS disabled so you can correct the file.
+
+Normal and BBSR automation keep a copy of the selection for the current
+run. Reboots resume that selection. Edits made with either method take effect
+on the next fresh run. With selection enabled and every applicable switch
+at zero, the normal flow reaches the Linux prompt without starting a test.
+Linux saves the config used for the normal run in
+`acs_results_template/acs_results/acs_summary/config/`.
+
+Prior results for the selected profile move to `acs_run_history/` when a
+selective run begins and on the first return to standard automation. SCT
+and FWTS switches select whole suites. Supply the usual capsule inputs for
+an update and set the network boot URL in `system_config.txt` for HTTP(S)
+boot. Select UEFI BSA when the reserved-memory check needs its
+`BsaDevTree.dtb`. A partial run retains the usual compliance reporting for
+missing mandatory suites.
 
 ### ACS configs file
 - **acs_config.txt**: The file specifies the ARM specification version that the ACS tool suite complies with, and this information is included in the **System_Information** table of the **ACS_Summary.html** report.

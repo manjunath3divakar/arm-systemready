@@ -4,7 +4,13 @@ DEPENDS = "ebbr-sct"
 SYSTEMD_AUTO_ENABLE = "enable"
 SYSTEMD_SERVICE:${PN} = "acs_run-before-login-prompt.service"
 
+FILESEXTRAPATHS:prepend := "${THISDIR}/../dt-run-config/files:"
+
 SRC_URI:append = " file://acs_run-before-login-prompt.service \
+                   file://dt_run_config.h \
+                   file://dt_config_read.c \
+                   file://dt_run_config.sh \
+                   file://dt_prepare_run.sh \
                    file://init.sh \
                    file://negative_capsule_generation.sh \
                    file://secure_init.sh \
@@ -27,10 +33,17 @@ SRC_URI:append = " file://acs_run-before-login-prompt.service \
 FILES:${PN} += "${systemd_unitdir}/system"
 RDEPENDS:${PN} += "bash"
 
+do_compile() {
+  ${CC} ${CPPFLAGS} ${CFLAGS} ${WORKDIR}/dt_config_read.c ${LDFLAGS} -o ${B}/dt_config_read
+}
+
 do_install:append() {
   echo "S is ${S}"
   install -d ${D}${systemd_unitdir}/system
   install -d ${D}${bindir}
+  install -m 0755 ${B}/dt_config_read                           ${D}${bindir}
+  install -m 0644 ${WORKDIR}/dt_run_config.sh                    ${D}${bindir}
+  install -m 0755 ${WORKDIR}/dt_prepare_run.sh                   ${D}${bindir}
   install -m 0770 ${WORKDIR}/init.sh                             ${D}${bindir}
   install -m 0770 ${WORKDIR}/negative_capsule_generation.sh      ${D}${bindir}
   install -m 0770 ${WORKDIR}/../../ebbr-sct/1.0/bbr-acs/ebbr/config/ir_bbr_fwts_tests.ini ${D}${bindir}

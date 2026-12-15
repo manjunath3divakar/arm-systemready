@@ -15,6 +15,9 @@ SRC_URI = " file://bsa.nsh \
             file://capsule_update.nsh \
             file://bbsr_startup.nsh \
             file://acs_config_dt.txt \
+            file://dt_run_config.nsh \
+            file://dt_prepare_run.nsh \
+            file://acs_run_config_dt.cfg \
             file://system_config_dt.txt \
             "
 
@@ -38,6 +41,9 @@ do_deploy() {
    cp capsule_update.nsh ${DEPLOYDIR}/
    cp bbsr_startup.nsh ${DEPLOYDIR}/
    cp acs_config_dt.txt ${DEPLOYDIR}/acs_config.txt
+   cp dt_run_config.nsh ${DEPLOYDIR}/
+   cp dt_prepare_run.nsh ${DEPLOYDIR}/
+   cp acs_run_config_dt.cfg ${DEPLOYDIR}/
    cp system_config_dt.txt ${DEPLOYDIR}/system_config.txt
    cp ${S}/../../../armv8a-oe-linux/ebbr-sct/1.0/bbr-acs/bbsr/config/BBSRStartup.nsh  ${DEPLOYDIR}/bbsr_SctStartup.nsh
 

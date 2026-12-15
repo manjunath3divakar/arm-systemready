@@ -43,6 +43,10 @@ IMAGE_EFI_BOOT_FILES += "Bsa.efi;acs_tests/bsa/Bsa.efi \
                          debug_dump.nsh;acs_tests/debug/debug_dump.nsh \
                          startup.nsh;EFI/BOOT/startup.nsh \
                          acs_config.txt;acs_tests/config/acs_config.txt \
+                         dt_run_config.nsh;acs_tests/app/dt_run_config.nsh \
+                         dt_prepare_run.nsh;acs_tests/app/dt_prepare_run.nsh \
+                         acs_run_config_dt.cfg;acs_tests/config/acs_run_config_dt.cfg \
+                         DtRunConfig.efi;EFI/BOOT/DtRunConfig.efi \
                          system_config.txt;acs_tests/config/system_config.txt \
                          bbsr_startup.nsh;EFI/BOOT/bbsr_startup.nsh \
                          bbsr_SctStartup.nsh;acs_tests/bbr/bbsr_SctStartup.nsh \
@@ -72,6 +76,7 @@ do_sign_images() {
     sbsign --key $TEST_DB1_KEY --cert $TEST_DB1_CRT DO_SIGN/EFI/BOOT/Shell.efi --output DO_SIGN/EFI/BOOT/Shell.efi
     sbsign --key $TEST_DB1_KEY --cert $TEST_DB1_CRT DO_SIGN/EFI/BOOT/bootaa64.efi --output DO_SIGN/EFI/BOOT/bootaa64.efi
     sbsign --key $TEST_DB1_KEY --cert $TEST_DB1_CRT DO_SIGN/acs_tests/app/CapsuleApp.efi --output DO_SIGN/acs_tests/app/CapsuleApp.efi
+    sbsign --key $TEST_DB1_KEY --cert $TEST_DB1_CRT DO_SIGN/EFI/BOOT/DtRunConfig.efi --output DO_SIGN/EFI/BOOT/DtRunConfig.efi
     sbsign --key $TEST_DB1_KEY --cert $TEST_DB1_CRT DO_SIGN/acs_tests/app/UpdateVars.efi --output DO_SIGN/acs_tests/app/UpdateVars.efi
     sbsign --key $TEST_DB1_KEY --cert $TEST_DB1_CRT DO_SIGN/Image --output DO_SIGN/Image
 
@@ -145,15 +150,47 @@ do_dir_deploy() {
         echo "menuentry 'BBSR Compliance (Automation)' {chainloader /EFI/BOOT/Shell.efi -nostartup bbsr_startup.nsh}" >> grub.cfg
     fi
 
-    sed -i "/menuentry 'Linux Boot'/,/}/{ /linux /a \
-    initrd /core-image-initramfs-boot-genericarm64.cpio.gz
-    }" grub.cfg
+    # Check the data file before loading Linux: PSCI runs during kernel init.
+    awk '
+        /^menuentry / { linux_entry = ($0 ~ /Linux Boot/) }
+        linux_entry && /^[[:space:]]*linux[[:space:]]/ {
+            print "    set dt_recovery="
+            print "    if ! dt_psci_arg normal; then"
+            print "        echo Invalid or unreadable DT configuration. Booting to the Linux prompt."
+            print "        set dt_psci_arg=initcall_blacklist=psci_checker"
+            print "        set dt_recovery=noacs"
+            print "    fi"
+            sub(/linux[[:space:]]+[^[:space:]]+/, "& $dt_psci_arg")
+            print "    " $0 " $dt_recovery"
+            print "    initrd /core-image-initramfs-boot-genericarm64.cpio.gz"
+            next
+        }
+        { print }
+    ' grub.cfg > grub-dt.cfg
+    mv grub-dt.cfg grub.cfg
 
     if grep -Eq "SCMI Compliance" grub.cfg
     then
         echo "grub entry for SCMI Compliance already present"
     else
-        echo "menuentry 'SCMI Compliance' {linux /${LINUX_BOOT_CMD} scmi_acs; initrd /core-image-initramfs-boot-genericarm64.cpio.gz}" >> grub.cfg
+        printf '%s\n' \
+            "menuentry 'SCMI Compliance' {" \
+            '    if dt_psci_arg scmi; then' \
+            "        linux /${LINUX_BOOT_CMD} \$dt_psci_arg scmi_acs" \
+            '        initrd /core-image-initramfs-boot-genericarm64.cpio.gz' \
+            '    else' \
+            '        echo Invalid or unreadable DT automation configuration' \
+            '    fi' \
+            '}' >> grub.cfg
+    fi
+
+    # The Shell supplies the protocols for DtRunConfig. -exit returns to GRUB.
+    # Append last so the existing boot order and default are preserved.
+    if ! grep -Fq -- '--id=acs-dt-config' grub.cfg; then
+        printf '%s\n' \
+            "menuentry 'Configure DT tests [t]' --id=acs-dt-config --hotkey=t {" \
+            '    chainloader /EFI/BOOT/Shell.efi -nostartup -exit DtRunConfig.efi --edit' \
+            '}' >> grub.cfg
     fi
 
     wic cp grub.cfg ${DEPLOY_DIR_IMAGE}/${IMAGE_LINK_NAME}.wic:1/EFI/BOOT/grub.cfg
@@ -168,8 +205,8 @@ do_dir_deploy() {
     wic cp ${DEPLOY_DIR_IMAGE}/${IMAGE_LINK_NAME}.wic:1/EFI/BOOT/startup.nsh startup.nsh
     wic cp ${DEPLOY_DIR_IMAGE}/${IMAGE_LINK_NAME}.wic:1/EFI/BOOT/bbsr_startup.nsh bbsr_startup.nsh
 
-    sed  -i -E 's/Image.*LABEL.*=.*/'"${LINUX_BOOT_CMD1} earlycon video=efifb:off"'/g' startup.nsh
-    sed  -i -E 's/Image.*LABEL.*=.*/'"${LINUX_BOOT_CMD1} earlycon video=efifb:off secureboot "'/g' bbsr_startup.nsh
+    sed -i 's/Image LABEL=BOOT root=partuid/'"${LINUX_BOOT_CMD1} earlycon video=efifb:off"'/g' startup.nsh
+    sed -i 's/Image LABEL=BOOT/'"${LINUX_BOOT_CMD1} earlycon video=efifb:off"'/g' bbsr_startup.nsh
 
     wic cp startup.nsh ${DEPLOY_DIR_IMAGE}/${IMAGE_LINK_NAME}.wic:1/EFI/BOOT/startup.nsh
     wic cp bbsr_startup.nsh ${DEPLOY_DIR_IMAGE}/${IMAGE_LINK_NAME}.wic:1/EFI/BOOT/bbsr_startup.nsh

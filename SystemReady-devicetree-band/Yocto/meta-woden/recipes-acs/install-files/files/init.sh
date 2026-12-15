@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 
 # Copyright (c) 2023-2026, Arm Limited or its affiliates. All rights reserved.
 # SPDX-License-Identifier : Apache-2.0
@@ -36,90 +36,146 @@ DT_VERSION="SystemReady devicetree band ACS v3.1.3"
 KERNEL_VERSION="7.2.3"
 
 echo "Attempting to mount the results partition ..."
-#mount result partition
-BLOCK_DEVICE_NAME=$(blkid | grep "BOOT_ACS" | awk -F: '{print $1}' | head -n 1 )
-
-if [ ! -z "$BLOCK_DEVICE_NAME" ]; then
-  mount -o rw $BLOCK_DEVICE_NAME /mnt
-  echo "Mounted the results partition on device $BLOCK_DEVICE_NAME"
-else
-  echo "Warning: the results partition could not be mounted. Logs may not be saved correctly"
+BLOCK_DEVICE_NAME=$(blkid -L BOOT_ACS)
+if [ -z "$BLOCK_DEVICE_NAME" ]; then
+    echo "BOOT_ACS not found. Stopping automation." >&2
+    exit 1
 fi
-sleep 3
-
+if ! mountpoint -q /mnt; then
+    mount -o rw "$BLOCK_DEVICE_NAME" /mnt || exit 1
+fi
+if [ ! -f /mnt/yocto_image.flag ]; then
+    echo "Expected the DT ACS boot volume on /mnt. Stopping automation." >&2
+    exit 1
+fi
 if [ -f /mnt/acs_tests/bbr/boot_tolinuxprompt.flag ]; then
   echo "Booted after Secure Boot clearance. Skipping ACS tests, Booting to Linux terminal..."
-  rm /mnt/acs_tests/bbr/boot_tolinuxprompt.flag
+  rm -f /mnt/acs_tests/bbr/boot_tolinuxprompt.flag /mnt/acs_tests/app/dt_bbsr_config_seen.flag
   echo "Please press <Enter> to continue ..."
   echo -e -n "\n"
   exit 0
 fi
 
-for flag in network_boot_success.flag network_boot_failed.flag network_boot_in_progress.flag https_boot_pending.flag
-do
-    if [ -f /mnt/acs_tests/app/$flag ]; then
-        echo "Booted after network boot, running network boot parser..."
-        if [ -x /usr/bin/acs_network_boot_parser.sh ]; then
-            /usr/bin/acs_network_boot_parser.sh || true
-        else
-            echo "WARNING: acs_network_boot_parser.sh not found or not executable under /usr/bin"
+APP_DIR=/mnt/acs_tests/app
+RESULTS=/mnt/acs_results_template/acs_results
+mode=$(awk '{print $NF}' /proc/cmdline)
+if [ "$mode" = noacs ]; then
+    echo "Skipping Linux ACS tests (noacs)."
+    exit 0
+fi
+
+# BBSR validates selection in secure_init.sh. Even if its validation or tests
+# fail, finish the already-started secure-boot cleanup before returning.
+if [ "$mode" = secureboot ]; then
+  echo "Call BBSR ACS in Linux"
+  /usr/bin/secure_init.sh
+  secure_status=$?
+  if [ "$secure_status" -ne 0 ]; then
+    echo "BBSR automation returned $secure_status." >&2
+  else
+    echo "BBSR ACS run is completed"
+  fi
+  secureboot_state=$(hexdump -v -e '1/1 "%02x"' /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c 2>/dev/null | tail -c 2)
+  if [ "$secureboot_state" = "01" ]; then
+    echo -e "\033[1;31m*** Secure Boot is ENABLED. Disabling Secure Boot.....     ***\033[0m"
+    touch /mnt/acs_tests/bbr/clear_secureboot.flag || exit 1
+    sync
+    sleep 5
+    umount /mnt || exit 1
+    echo "Rebooting system to enter UEFI shell"
+    sleep 5
+    reboot || exit 1
+    exit "$secure_status"
+  else
+    rm -f "$APP_DIR/dt_bbsr_config_seen.flag"
+    echo "Secure Boot is not enabled. Skipping secureboot PK clearance"
+    echo "Please press <Enter> to continue ..."
+    echo -e -n "\n"
+    exit "$secure_status"
+  fi
+fi
+
+. /usr/bin/dt_run_config.sh || exit 1
+if [ "$mode" = scmi_acs ]; then
+    dt_load_config || exit 1
+    if dt_enabled dt_scmi; then
+        /usr/bin/dt_prepare_run.sh /mnt scmi "$dt_selection_enabled" || exit 1
+        /usr/bin/scmi_init.sh
+        exit $?
+    fi
+    echo "SCMI disabled in DT run config."
+    exit 0
+fi
+
+# Keep the same selection through UEFI, capsule and network resets. Direct
+# Linux boot creates the same snapshot that UEFI normally prepares before SCT.
+active_marker="$APP_DIR/dt_normal_config_seen.flag"
+active_config="$APP_DIR/dt_normal_config_snapshot.cfg"
+if [ -f "$active_marker" ]; then
+    if [ ! -f "$active_config" ] || [ ! -r "$active_config" ]; then
+        echo "Cannot resume DT automation without its configuration snapshot: $active_config" >&2
+        exit 1
+    fi
+    dt_load_config "$active_config" || exit 1
+else
+    editable_config=/mnt/acs_tests/config/acs_run_config_dt.cfg
+    dt_check_config_ready "$editable_config" || exit 1
+    if [ -e "$editable_config" ]; then
+        cp "$editable_config" "$active_config" || exit 1
+    else
+        printf 'set dt_selection_enabled=0\n' > "$active_config" || exit 1
+    fi
+    dt_load_config "$active_config" || exit 1
+    /usr/bin/dt_prepare_run.sh /mnt normal "$dt_selection_enabled" || exit 1
+    # Publish the marker only after the exact validated bytes are durable.
+    sync || exit 1
+    touch "$active_marker" || exit 1
+    sync || exit 1
+fi
+
+retire_run_config() {
+    rm -f "$active_marker" && sync && rm -f "$active_config"
+}
+
+if ! dt_normal_work_selected; then
+    echo "No normal DT automation stages selected."
+    mkdir -p "$RESULTS/acs_summary/config" &&
+        cp "$dt_config_path" "$RESULTS/acs_summary/config/acs_run_config_dt.cfg" || exit 1
+    sync || exit 1
+    retire_run_config || exit 1
+    sync || exit 1
+    exit 0
+fi
+
+if dt_enabled dt_network_boot; then
+    for flag in network_boot_success.flag network_boot_failed.flag network_boot_in_progress.flag https_boot_pending.flag; do
+        if [ -f "$APP_DIR/$flag" ]; then
+            echo "Collecting the network boot result."
+            /usr/bin/acs_network_boot_parser.sh
+            # An interrupted sync after publishing the request can leave only
+            # the network flag. The request is created after all Linux tests.
+            touch "$APP_DIR/linux_run_complete.flag" || exit 1
+            rm -f "$APP_DIR/network_boot_success.flag" "$APP_DIR/network_boot_failed.flag" \
+                  "$APP_DIR/network_boot_in_progress.flag" "$APP_DIR/https_boot_pending.flag"
+            break
         fi
-        echo "Clearing $flag"
-        rm -f /mnt/acs_tests/app/$flag
-    fi
-done
+    done
+fi
 
-#Skip running of ACS Tests if the grub option is added
-ADDITIONAL_CMD_OPTION="";
-ADDITIONAL_CMD_OPTION=`cat /proc/cmdline | awk '{ print $NF}'`
+capsule_terminal=
+capsule_report_ready="$APP_DIR/dt_capsule_report_ready.flag"
+if dt_enabled dt_capsule_update; then
+    for flag in dt_capsule_report_ready.flag capsule_update_done.flag capsule_update_unsupport.flag capsule_update_error.flag capsule_update_ignore.flag; do
+        if [ -f "$APP_DIR/$flag" ]; then
+            capsule_terminal="$APP_DIR/$flag"
+            break
+        fi
+    done
+fi
 
-if [ $ADDITIONAL_CMD_OPTION != "noacs" ]; then
-    SECURE_BOOT="";
-    SECURE_BOOT=`cat /proc/cmdline | awk '{ print $NF}'`
-
-    if [ $SECURE_BOOT = "secureboot" ]; then
-      echo "Call BBSR ACS in Linux"
-      /usr/bin/secure_init.sh
-      echo "BBSR ACS run is completed\n"
-      secureboot_state=$(hexdump -v -e '1/1 "%02x"' /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c 2>/dev/null | tail -c 2)
-      if [ "$secureboot_state" = "01" ]; then
-        echo -e "\033[1;31m*** Secure Boot is ENABLED. Disabling Secure Boot.....     ***\033[0m"
-        touch /mnt/acs_tests/bbr/clear_secureboot.flag
-        sync
-        sleep 5
-        umount /mnt
-        echo "Rebooting system to enter UEFI shell"
-        sleep 5
-        reboot
-        sleep 5
-      else
-        echo "Secure Boot is not enabled. Skipping secureboot PK clearance"
-        echo "Please press <Enter> to continue ..."
-        echo -e -n "\n"
-        exit 0
-      fi
-    fi
-
-    SCMI_OPTION="";
-    SCMI_OPTION=`cat /proc/cmdline | awk '{ print $NF}'`
-    if [ $SCMI_OPTION = "scmi_acs" ]; then
-      echo "********** Running SCMI ACS Tests **********\n"
-      /usr/bin/scmi_init.sh
-      echo "***** SCMI ACS Tests run is completed ******\n"
-      echo "Please press <Enter> to continue ..."
-      echo -e -n "\n"
-      exit 0
-    fi
-
-    check_flag=0
-    if [ -f /mnt/acs_tests/app/capsule_update_done.flag ] || [ -f /mnt/acs_tests/app/capsule_update_ignore.flag ] || [ -f /mnt/acs_tests/app/capsule_update_unsupport.flag ] || [ -f /mnt/acs_tests/app/capsule_update_error.flag ]; then
-      check_flag=1
-    fi
-
-    if [ $check_flag -eq 0 ]; then
-      if [ ! -f /mnt/acs_tests/app/linux_run_complete.flag ]; then
-        touch /mnt/acs_tests/app/linux_run_complete.flag
-      
+if [ -z "$capsule_terminal" ] && [ ! -f "$APP_DIR/linux_run_complete.flag" ]; then
+    mkdir -p "$RESULTS/linux_tools" || exit 1
+    if dt_enabled dt_linux_debug; then
         #LINUX DEBUG DUMP
         echo "Collecting Linux debug logs"
         LINUX_DUMP_DIR="/mnt/acs_results_template/acs_results/linux_dump"
@@ -145,11 +201,13 @@ if [ $ADDITIONAL_CMD_OPTION != "noacs" ]; then
         echo "0" | fwupdtool esp-list &> $LINUX_DUMP_DIR/fwupd_esplist.log
         fwupdmgr get-bios-settings    &> $LINUX_DUMP_DIR/fwupd_bios_setting.log
         fwupdmgr get-history          &> $LINUX_DUMP_DIR/fwupd_get_history.log
+        tree -d /sys > "$LINUX_DUMP_DIR/sys_hierarchy.log"
         sync
         sleep 5
         echo "Linux debug logs run - Completed"
+    fi
 
-
+    if dt_enabled dt_ebbr_fwts; then
         # FWTS EBBR run
         mkdir -p /mnt/acs_results_template/acs_results/fwts
         if [ -f /lib/modules/*/kernel/smccc_test/smccc_test.ko ]; then
@@ -167,8 +225,9 @@ if [ $ADDITIONAL_CMD_OPTION != "noacs" ]; then
         sync
         sleep 5
         echo "FWTS test execution - Completed"
+    fi
 
-
+    if dt_enabled dt_bsa_linux; then
         #LINUX BSA RUN
         mkdir -p /mnt/acs_results_template/acs_results/linux_acs/bsa_acs_app
         if [ -f /lib/modules/*/kernel/bsa_acs/bsa_acs.ko ]; then
@@ -183,19 +242,21 @@ if [ $ADDITIONAL_CMD_OPTION != "noacs" ]; then
         else
           echo "Error: BSA kernel Driver is not found. Linux BSA tests cannot be run"
         fi
+    fi
 
-        # Device Driver Info script
-        mkdir -p /home/root/fdt
-        mkdir -p /mnt/acs_results_template/acs_results/linux_tools
-        pushd /usr/bin
-        echo "running device_driver_info.sh device and driver info created"
-        ./device_driver_info.sh
-        cp device_driver_info.log /mnt/acs_results_template/acs_results/linux_tools
+    if dt_enabled dt_driver_info; then
+        echo "Collecting device and driver information"
+        (
+            cd "$RESULTS/linux_tools" || exit 1
+            : > device_driver_info.log || exit 1
+            /usr/bin/device_driver_info.sh
+        )
         echo "device driver script run completed"
-        popd
         sync
         sleep 5
+    fi
 
+    if dt_enabled dt_dtb_alignment; then
         # DTB ALIGNMENT TEST
         echo "Running DTB alignment test"
         if [ -f /usr/bin/dtb_alignment_test.py ]; then
@@ -208,12 +269,14 @@ if [ $ADDITIONAL_CMD_OPTION != "noacs" ]; then
         sync
         sleep 5
         echo "DTB alignment test - Completed"
+    fi
 
-        # DT VALIDATE RUN
-        # Generate the .dts file and move it to /mnt/acs_results_template/acs_results/linux_tools
-        dtc -I fs -O dts -o /mnt/acs_results_template/acs_results/linux_tools/device_tree.dts /sys/firmware/devicetree/base 2>/dev/null
-        # Generate tree format of sys hierarchy and saving it into logs.
-        tree -d /sys > /mnt/acs_results_template/acs_results/linux_dump/sys_hierarchy.log
+    # These independent checks consume the DTS even when schema validation is off.
+    if dt_enabled dt_validate || dt_enabled dt_spin_table || dt_enabled dt_runtime_mapping; then
+        dtc -I fs -O dts -o "$RESULTS/linux_tools/device_tree.dts" /sys/firmware/devicetree/base 2>/dev/null
+    fi
+    if dt_enabled dt_validate; then
+        mkdir -p /home/root/fdt
         if [ -f /sys/firmware/fdt ]; then
           echo "copying fdt "
           cp /sys/firmware/fdt /home/root/fdt
@@ -236,7 +299,9 @@ if [ $ADDITIONAL_CMD_OPTION != "noacs" ]; then
         fi
         sync
         sleep 5
+    fi
 
+    if dt_enabled dt_psci; then
         # Capturing System PSCI command output
         echo "Collecting psci command output"
         mkdir -p /mnt/acs_results_template/acs_results/linux_tools/psci
@@ -246,7 +311,13 @@ if [ $ADDITIONAL_CMD_OPTION != "noacs" ]; then
         sync
         sleep 5
         echo "PSCI command output - Completed"
+    fi
 
+    if dt_enabled dt_spin_table; then
+        if ! dt_enabled dt_linux_debug; then
+            mkdir -p "$RESULTS/linux_dump"
+            dmesg > "$RESULTS/linux_dump/dmesg.log"
+        fi
         # Spin-table / PSCI device-tree method checker
         echo "Running Spin-table checker"
         if [ -x /usr/bin/spin_table_checker.sh ]; then
@@ -259,7 +330,9 @@ if [ $ADDITIONAL_CMD_OPTION != "noacs" ]; then
         sync
         sleep 5
         echo "Spin-table checker run - Completed"
+    fi
 
+    if dt_enabled dt_kselftest; then
         # DT Kernel Self test run
         echo "Running DT Kernel Self Test"
         pushd /usr/kernel-selftest
@@ -270,12 +343,14 @@ if [ $ADDITIONAL_CMD_OPTION != "noacs" ]; then
         sync
         sleep 5
         echo "DT Kernel Self test run - Completed"
+    fi
 
-
+    if dt_enabled dt_ethtool || dt_enabled dt_network_boot; then
+        grep -qxF 'nameserver 8.8.8.8' /etc/resolv.conf || echo 'nameserver 8.8.8.8' >> /etc/resolv.conf
+    fi
+    if dt_enabled dt_ethtool; then
         # ETHTOOL test run
         echo "Running Ethtool test"
-        # update resolv.conf with 8.8.8.8 DNS server
-        echo "nameserver 8.8.8.8" >> /etc/resolv.conf
         # run ethtool-test.py, dump ethernet information, run self-tests if supported, and ping
         python3 /bin/ethtool-test.py /mnt/acs_tests/config/system_config.txt | tee ethtool-test.log
         # remove color characters from log and save
@@ -283,7 +358,9 @@ if [ $ADDITIONAL_CMD_OPTION != "noacs" ]; then
         sync
         sleep 5
         echo "Ethtool test run - Completed"
+    fi
 
+    if dt_enabled dt_block_io; then
         # READ_WRITE_BLOCK_DEVICE run
         # RUN read_write_check_blk_devices.py, parse block devices, and perform read if partition doesn't belond in precious partitions
         echo "Running BLK devices read and write check"
@@ -291,8 +368,9 @@ if [ $ADDITIONAL_CMD_OPTION != "noacs" ]; then
         sync
         sleep 5
         echo "BLK devices read and write check - Completed"
+    fi
 
-
+    if dt_enabled dt_post_script; then
         # SYSTEMREADY-SCRIPTS running
         if [ -d "/mnt/acs_results_template" ]; then
           echo "Running post scripts check "
@@ -312,7 +390,9 @@ if [ $ADDITIONAL_CMD_OPTION != "noacs" ]; then
         sync
         sleep 10
         echo "Post scripts check - Completed"
+    fi
 
+    if dt_enabled dt_runtime_mapping; then
         # Run the runtime mapping checker that checks overlaps between RT_Code, RT_data and MMIO with DTS nodes
         echo "Running Runtime Device Mapping Conflict Test"
         if [ -f "/usr/bin/runtime_device_mapping_conflict_checker.py" ] ; then
@@ -322,7 +402,9 @@ if [ $ADDITIONAL_CMD_OPTION != "noacs" ]; then
         else
           echo "WARNING: Skipping Runtime Device Mapping Conflict Test (missing checker/DTS/memmap)"
         fi
-        
+    fi
+
+    if dt_enabled dt_reserved_memory; then
         # Run the Devicetree reserved-memory and Memory Reservation Block checker
         echo "Running Devicetree Reserved Memory Map Compliance Test"
         if [ -f "/usr/bin/reserved_memory_map_checker.py" ] ; then
@@ -332,177 +414,170 @@ if [ $ADDITIONAL_CMD_OPTION != "noacs" ]; then
         else
           echo "WARNING: Skipping Devicetree Reserved Memory Map Compliance Test (missing checker)"
         fi
-
-        # NETWORK BOOT script
-        pushd /usr/bin
-        echo "running network boot script"
-        ./acs_https_network_boot.sh
-        echo "network script run completed"
-        popd
-        sync
-        sleep 5
-      fi      
-
-      # Generate negative capsule variants before rebooting for capsule update.
-      /usr/bin/negative_capsule_generation.sh
-      capsule_variant_status=$?
-      capsule_failure_persisted=0
-      if [ "$capsule_variant_status" -ne 0 ] && { [ -f /mnt/acs_tests/app/capsule_update_unsupport.flag ] || [ -f /mnt/acs_tests/app/capsule_update_error.flag ]; }; then
-        capsule_failure_persisted=1
-      fi
-
-      sync
-      sleep 5
-      umount /mnt
-      sleep 5
-      if [ "$capsule_variant_status" -eq 0 ]; then
-        echo "System is rebooting for Capsule update"
-        reboot
-      elif [ "$capsule_failure_persisted" -eq 1 ]; then
-        echo "System is rebooting to report Capsule update failure"
-        reboot
-      else
-        echo "Capsule update failure could not be persisted; not rebooting"
-        exit 1
-      fi
-    else
-      if [ -f /mnt/acs_tests/app/capsule_update_done.flag ]; then
-        fw_pattern="^ *FwVersion\s*-\s*(0x[0-9A-Fa-f]+)"
-        fw_status_pattern="^ *LastAttemptStatus\s*-\s*(0x[0-9A-Fa-f]+)"
-        fw_class_pattern="^ *FwClass\s*-\s*([A-Fa-f0-9\-]+)"
-        fw_status="0x0"
-        extract_script_path="/usr/bin/extract_capsule_fw_version.py"
-        before_update_log="/mnt/acs_results_template/fw/CapsuleApp_ESRT_table_info_before_update.log"
-        after_update_log="/mnt/acs_results_template/fw/CapsuleApp_ESRT_table_info_after_update.log"
-
-        i=0
-        for val in $(python3 "$extract_script_path" "$fw_class_pattern" "$before_update_log" | tr '\n' ' '); do
-          eval "fw_class_$i='$val'"
-          i=$((i+1))
-        done
-
-        i=0
-        for val in $(python3 "$extract_script_path" "$fw_pattern" "$before_update_log" | tr '\n' ' '); do
-          eval "prev_fw_$i='$val'"
-          i=$((i+1))
-        done
-        entry_count=$i
-
-        i=0
-        for val in $(python3 "$extract_script_path" "$fw_pattern" "$after_update_log" | tr '\n' ' '); do
-          eval "cur_fw_$i='$val'"
-          i=$((i+1))
-        done
-
-        i=0
-        for val in $(python3 "$extract_script_path" "$fw_status_pattern" "$after_update_log" | tr '\n' ' '); do
-          eval "status_fw_$i='$val'"
-          i=$((i+1))
-        done
-
-        printf '\n\nTesting ESRT FW version update\n' >> /mnt/acs_results_template/fw/capsule_test_results.log
-        overall_result="PASSED"
-        i=0
-        while [ $i -lt $entry_count ]; do
-          eval prev_val=\$prev_fw_$i
-          eval cur_val=\$cur_fw_$i
-          eval status_val=\$status_fw_$i
-          eval guid_val=\$fw_class_$i
-
-          [ -z "$status_val" ] && status_val="0xFFFFFFFF"
-
-          echo "INFO: Fmp Payload GUID:$guid_val, prev version: $prev_val, current version: $cur_val, last attempted status: $status_val" >> /mnt/acs_results_template/fw/capsule_test_results.log
-
-          prev_ver=$(printf "%d" "$prev_val")
-          cur_ver=$(printf "%d" "$cur_val")
-          prev_status=$(printf "%d" "$status_val")
-          expected_status=$(printf "%d" "$fw_status")
-          if [ "$cur_ver" -gt "$prev_ver" ] && [ "$prev_status" -eq "$expected_status" ]; then
-            echo "RESULTS: Fmp Payload  with GUID $guid_val was successfully update -- PASSED" >> /mnt/acs_results_template/fw/capsule_test_results.log
-          else
-            echo "RESULTS: Fmp Payload  with GUID $guid_val failed to update -- FAILED" >> /mnt/acs_results_template/fw/capsule_test_results.log
-            overall_result="FAILED"
-          fi
-          i=$((i+1))
-        done
-        echo "RESULTS: Overall Capsule Update Result: $overall_result" >> /mnt/acs_results_template/fw/capsule_test_results.log
-        # Capsule On-Disk Update Reporting Variables check
-        if [ -f /usr/bin/capsule_ondisk_reporting_vars_check.py ]; then
-          echo "INFO: Running Capsule On-Disk Update Reporting Variables check"
-          printf '\n\nTesting Capsule On-Disk Update Reporting Variables\n' >> /mnt/acs_results_template/fw/capsule_test_results.log
-          python3 /usr/bin/capsule_ondisk_reporting_vars_check.py
-          ret=$?
-          echo "INFO: capsule_ondisk_reporting_vars_check.py returned $ret"
-        else
-          echo "WARNING: /usr/bin/capsule_ondisk_reporting_vars_check.py not found, skipping"
-        fi
-        rm /mnt/acs_tests/app/capsule_update_done.flag
-      elif [ -f /mnt/acs_tests/app/capsule_update_unsupport.flag ]; then
-        echo "Capsule update is unsupported on this platform"
-        echo "Capsule update is unsupported on this platform" >> /mnt/acs_results_template/fw/capsule_test_results.log
-        rm /mnt/acs_tests/app/capsule_update_unsupport.flag
-      elif [ -f /mnt/acs_tests/app/capsule_update_error.flag ]; then
-        echo "Capsule update setup has failed"
-        echo "Capsule update setup has failed" >> /mnt/acs_results_template/fw/capsule_test_results.log
-        rm /mnt/acs_tests/app/capsule_update_error.flag
-      else
-        echo "Capsule update has ignored..."
-        rm /mnt/acs_tests/app/capsule_update_ignore.flag
-      fi
-
-
-      # EDK2 Parser Tool run
-      if [ -d "/mnt/acs_results_template/acs_results/sct_results" ]; then
-        echo "Running edk2-test-parser tool "
-        mkdir -p /mnt/acs_results_template/acs_results/edk2-test-parser
-        cd /usr/bin/edk2-test-parser
-        ./parser.py --md /mnt/acs_results_template/acs_results/edk2-test-parser/edk2-test-parser.log --config EBBR.yaml /mnt/acs_results_template/acs_results/sct_results/Overall/Summary.ekl \
-              /mnt/acs_results_template/acs_results/sct_results/Sequence/EBBR.seq > /dev/null 2>&1
-        echo "edk2-test-parser run completed"
-      else
-        echo "SCT result does not exist, cannot run edk2-test-parser tool cannot run"
-      fi
-      sync
-      sleep 5
-
-      # ACS Log Parser run
-      echo "Running acs log parser tool "
-      if [ -d "/mnt/acs_results_template" ]; then
-        if [ -d "/mnt/acs_results_template/acs_results/acs_summary" ]; then
-          rm -r /mnt/acs_results_template/acs_results/acs_summary
-        fi
-      /usr/bin/log_parser/main_log_parser.sh /mnt/acs_results_template/acs_results /mnt/acs_tests/config/acs_config.txt /mnt/acs_tests/config/system_config.txt /mnt/acs_tests/config/acs_waiver.json
-      fi
-      mkdir -p /mnt/acs_results_template/acs_results/acs_summary/config
-      # Copying acs_waiver.json into result directory.
-      if [ -f /mnt/acs_tests/config/acs_waiver.json ]; then
-        cp /mnt/acs_tests/config/acs_waiver.json /mnt/acs_results_template/acs_results/acs_summary/config/
-      fi
-      # Copying system_config.txt into result directory
-      if [ -f /mnt/acs_tests/config/system_config.txt ]; then
-        cp /mnt/acs_tests/config/system_config.txt /mnt/acs_results_template/acs_results/acs_summary/config/
-      fi
-      # Copying systemready-commit.log into result directory
-      if [ -f /mnt/acs_tests/systemready-commit.log ]; then
-        cp /mnt/acs_tests/systemready-commit.log /mnt/acs_results_template/acs_results/acs_summary/config/
-      fi
-      # Copying acs_config.txt into result directory
-      if [ -f /mnt/acs_tests/config/acs_config.txt ]; then
-        cp /mnt/acs_tests/config/acs_config.txt /mnt/acs_results_template/acs_results/acs_summary/config/
-      fi
-      echo "Please wait acs results are syncing on storage medium."
-      sync
-      sleep 60
-
-      echo "ACS automated test suites run is completed."
-      echo "Please reboot to run BBSR tests if not done"
     fi
-else
-  echo ""
-  echo "Additional option set to not run ACS Tests. Skipping ACS tests on Linux"
-  echo ""
+
+    if dt_enabled dt_network_boot; then
+        /usr/bin/acs_https_network_boot.sh --prepare-only || exit 1
+    fi
+    # Publish first-pass completion only after setup succeeds, then reboot.
+    touch "$APP_DIR/linux_run_complete.flag" || exit 1
+    sync
+    if dt_enabled dt_network_boot && [ -f "$APP_DIR/https_boot_pending.flag" ]; then
+        umount /mnt || exit 1
+        reboot
+        exit $?
+    fi
 fi
 
+if dt_enabled dt_capsule_update && [ "$capsule_terminal" != "$capsule_report_ready" ]; then
+    if [ -z "$capsule_terminal" ]; then
+        # Generate negative capsule variants before rebooting for capsule update.
+        /usr/bin/negative_capsule_generation.sh
+        capsule_variant_status=$?
+        capsule_failure_persisted=0
+        if [ "$capsule_variant_status" -ne 0 ] && { [ -f /mnt/acs_tests/app/capsule_update_unsupport.flag ] || [ -f /mnt/acs_tests/app/capsule_update_error.flag ]; }; then
+          capsule_failure_persisted=1
+        fi
+
+        sync
+        sleep 5
+        umount /mnt || exit 1
+        sleep 5
+        if [ "$capsule_variant_status" -eq 0 ]; then
+          echo "System is rebooting for Capsule update"
+          reboot
+        elif [ "$capsule_failure_persisted" -eq 1 ]; then
+          echo "System is rebooting to report Capsule update failure"
+          reboot
+        else
+          echo "Capsule update failure could not be persisted; not rebooting"
+          exit 1
+        fi
+        exit $?
+    fi
+    if [ "$capsule_terminal" = "$APP_DIR/capsule_update_done.flag" ]; then
+      fw_pattern="^ *FwVersion\s*-\s*(0x[0-9A-Fa-f]+)"
+      fw_status_pattern="^ *LastAttemptStatus\s*-\s*(0x[0-9A-Fa-f]+)"
+      fw_class_pattern="^ *FwClass\s*-\s*([A-Fa-f0-9\-]+)"
+      fw_status="0x0"
+      extract_script_path="/usr/bin/extract_capsule_fw_version.py"
+      before_update_log="/mnt/acs_results_template/fw/CapsuleApp_ESRT_table_info_before_update.log"
+      after_update_log="/mnt/acs_results_template/fw/CapsuleApp_ESRT_table_info_after_update.log"
+
+      i=0
+      for val in $(python3 "$extract_script_path" "$fw_class_pattern" "$before_update_log" | tr '\n' ' '); do
+        eval "fw_class_$i='$val'"
+        i=$((i+1))
+      done
+
+      i=0
+      for val in $(python3 "$extract_script_path" "$fw_pattern" "$before_update_log" | tr '\n' ' '); do
+        eval "prev_fw_$i='$val'"
+        i=$((i+1))
+      done
+      entry_count=$i
+
+      i=0
+      for val in $(python3 "$extract_script_path" "$fw_pattern" "$after_update_log" | tr '\n' ' '); do
+        eval "cur_fw_$i='$val'"
+        i=$((i+1))
+      done
+
+      i=0
+      for val in $(python3 "$extract_script_path" "$fw_status_pattern" "$after_update_log" | tr '\n' ' '); do
+        eval "status_fw_$i='$val'"
+        i=$((i+1))
+      done
+
+      printf '\n\nTesting ESRT FW version update\n' >> /mnt/acs_results_template/fw/capsule_test_results.log
+      overall_result="PASSED"
+      i=0
+      while [ $i -lt $entry_count ]; do
+        eval prev_val=\$prev_fw_$i
+        eval cur_val=\$cur_fw_$i
+        eval status_val=\$status_fw_$i
+        eval guid_val=\$fw_class_$i
+
+        [ -z "$status_val" ] && status_val="0xFFFFFFFF"
+
+        echo "INFO: Fmp Payload GUID:$guid_val, prev version: $prev_val, current version: $cur_val, last attempted status: $status_val" >> /mnt/acs_results_template/fw/capsule_test_results.log
+
+        prev_ver=$(printf "%d" "$prev_val")
+        cur_ver=$(printf "%d" "$cur_val")
+        prev_status=$(printf "%d" "$status_val")
+        expected_status=$(printf "%d" "$fw_status")
+        if [ "$cur_ver" -gt "$prev_ver" ] && [ "$prev_status" -eq "$expected_status" ]; then
+          echo "RESULTS: Fmp Payload  with GUID $guid_val was successfully update -- PASSED" >> /mnt/acs_results_template/fw/capsule_test_results.log
+        else
+          echo "RESULTS: Fmp Payload  with GUID $guid_val failed to update -- FAILED" >> /mnt/acs_results_template/fw/capsule_test_results.log
+          overall_result="FAILED"
+        fi
+        i=$((i+1))
+      done
+      echo "RESULTS: Overall Capsule Update Result: $overall_result" >> /mnt/acs_results_template/fw/capsule_test_results.log
+      # Capsule On-Disk Update Reporting Variables check
+      if [ -f /usr/bin/capsule_ondisk_reporting_vars_check.py ]; then
+        echo "INFO: Running Capsule On-Disk Update Reporting Variables check"
+        printf '\n\nTesting Capsule On-Disk Update Reporting Variables\n' >> /mnt/acs_results_template/fw/capsule_test_results.log
+        python3 /usr/bin/capsule_ondisk_reporting_vars_check.py
+        ret=$?
+        echo "INFO: capsule_ondisk_reporting_vars_check.py returned $ret"
+      else
+        echo "WARNING: /usr/bin/capsule_ondisk_reporting_vars_check.py not found, skipping"
+      fi
+    elif [ "$capsule_terminal" = "$APP_DIR/capsule_update_unsupport.flag" ]; then
+      echo "Capsule update is unsupported on this platform"
+      echo "Capsule update is unsupported on this platform" >> /mnt/acs_results_template/fw/capsule_test_results.log
+    elif [ "$capsule_terminal" = "$APP_DIR/capsule_update_error.flag" ]; then
+      echo "Capsule update setup has failed"
+      echo "Capsule update setup has failed" >> /mnt/acs_results_template/fw/capsule_test_results.log
+    else
+      echo "Capsule update has been skipped."
+    fi
+    # An atomic rename keeps evidence of completion throughout report retries.
+    mv "$capsule_terminal" "$capsule_report_ready" || exit 1
+    sync || exit 1
+fi
+
+# Finalize both single-boot selections and completed reboot workflows.
+if dt_enabled dt_ebbr_sct &&
+   [ -f "$RESULTS/sct_results/Overall/Summary.ekl" ] &&
+   [ -f "$RESULTS/sct_results/Sequence/EBBR.seq" ]; then
+    echo "Running edk2-test-parser tool "
+    mkdir -p /mnt/acs_results_template/acs_results/edk2-test-parser
+    cd /usr/bin/edk2-test-parser
+    ./parser.py --md /mnt/acs_results_template/acs_results/edk2-test-parser/edk2-test-parser.log --config EBBR.yaml /mnt/acs_results_template/acs_results/sct_results/Overall/Summary.ekl \
+          /mnt/acs_results_template/acs_results/sct_results/Sequence/EBBR.seq > /dev/null 2>&1
+    echo "edk2-test-parser run completed"
+fi
+
+echo "Running ACS log parser"
+if [ -d "$RESULTS/acs_summary" ]; then
+    rm -r "$RESULTS/acs_summary" || exit 1
+fi
+/usr/bin/log_parser/main_log_parser.sh "$RESULTS" /mnt/acs_tests/config/acs_config.txt \
+    /mnt/acs_tests/config/system_config.txt /mnt/acs_tests/config/acs_waiver.json
+parser_status=$?
+mkdir -p "$RESULTS/acs_summary/config" || exit 1
+for source_file in /mnt/acs_tests/config/acs_waiver.json /mnt/acs_tests/config/system_config.txt \
+                   /mnt/acs_tests/config/acs_config.txt /mnt/acs_tests/systemready-commit.log; do
+    if [ -f "$source_file" ]; then
+        cp "$source_file" "$RESULTS/acs_summary/config/" || exit 1
+    fi
+done
+cp "$dt_config_path" "$RESULTS/acs_summary/config/acs_run_config_dt.cfg" || exit 1
+sync || exit 1
+if [ "$parser_status" -ne 0 ]; then
+    echo "ACS report generation returned $parser_status. The run can resume with the same selection." >&2
+    exit "$parser_status"
+fi
+# Commit successful finalization before retiring the capsule guard. If power
+# is lost between these steps, a retry can only regenerate the report.
+retire_run_config || exit 1
+sync || exit 1
+if dt_enabled dt_capsule_update; then
+    rm -f "$capsule_report_ready" || exit 1
+    sync || exit 1
+fi
+echo "ACS automated test suites run is completed."
 echo "Please press <Enter> to continue ..."
-echo -e -n "\n"
-exit 0

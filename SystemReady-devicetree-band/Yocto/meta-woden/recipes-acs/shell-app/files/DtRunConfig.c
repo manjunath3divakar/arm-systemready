@@ -1,0 +1,157 @@
+/** @file
+  Read DT ACS run settings or open the explicitly requested editor.
+
+  Copyright (c) 2026, Arm Limited or its affiliates. All rights reserved.
+  SPDX-License-Identifier: Apache-2.0
+**/
+
+#include <Uefi.h>
+#include <Library/BaseLib.h>
+#include <Library/MemoryAllocationLib.h>
+#include <Library/ShellCEntryLib.h>
+#include <Library/ShellLib.h>
+#include <Library/UefiLib.h>
+
+#include "DtConfigEditor.h"
+
+// Verify the archive copy before the U-Boot fallback removes its source.
+EFI_STATUS
+DtVerifyCopy (
+  IN CHAR16  *Source,
+  IN CHAR16  *ArchiveDirectory
+  );
+
+STATIC
+EFI_STATUS
+ReadSettings (
+  IN CHAR16     *Path,
+  OUT ACS_DT_CONFIG  *Config
+  )
+{
+  EFI_STATUS         Status;
+  SHELL_FILE_HANDLE  File;
+  UINT64             FileSize;
+  UINTN              Size;
+  UINT8              *Buffer;
+  unsigned long      BadLine;
+
+  Status = ShellOpenFileByName (Path, &File, EFI_FILE_MODE_READ, 0);
+  if (Status == EFI_NOT_FOUND) {
+    Print (L"DT config file absent. Using default automation.\r\n");
+    return EFI_SUCCESS;
+  }
+
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  Status = ShellGetFileSize (File, &FileSize);
+  if (!EFI_ERROR (Status) && (FileSize > DT_CONFIG_MAX_SIZE)) {
+    Status = EFI_BAD_BUFFER_SIZE;
+  }
+
+  if (!EFI_ERROR (Status)) {
+    Size   = (UINTN)FileSize;
+    Buffer = AllocateZeroPool (Size + 1);
+    if (Buffer == NULL) {
+      Status = EFI_OUT_OF_RESOURCES;
+    } else {
+      Status = ShellReadFile (File, &Size, Buffer);
+      if (!EFI_ERROR (Status) && (Size != FileSize)) {
+        Status = EFI_DEVICE_ERROR;
+      }
+
+      if (!EFI_ERROR (Status)) {
+        BadLine = dt_config_parse (Buffer, (unsigned long)Size, Config);
+        if (BadLine != 0) {
+          Print (L"Invalid DT configuration at line %u. Check the setting and master switch.\r\n", (UINT32)BadLine);
+          Status = EFI_INVALID_PARAMETER;
+        }
+      }
+
+      FreePool (Buffer);
+    }
+  }
+
+  ShellCloseFile (&File);
+  return Status;
+}
+
+INTN
+EFIAPI
+ShellAppMain (
+  IN UINTN    Argc,
+  IN CHAR16   **Argv
+  )
+{
+  EFI_STATUS  Status;
+  ACS_DT_CONFIG  Config = { { 0 } };
+  CHAR16      Name[32];
+  UINTN       Index;
+  BOOLEAN     Enabled;
+  CHAR16      *Path;
+
+  if ((Argc == 2) && (StrCmp (Argv[1], L"--edit") == 0)) {
+    Path = NULL;
+    Status = DtBootConfigPath (&Path);
+    if (!EFI_ERROR (Status)) {
+      // Only the explicitly opened editor may recover an interrupted save.
+      Status = DtRecoverConfig (Path);
+    }
+
+    if (!EFI_ERROR (Status)) {
+      Status = ReadSettings (Path, &Config);
+    }
+
+    if (!EFI_ERROR (Status)) {
+      Status = DtEditMenu (Path, &Config);
+    }
+
+    if (EFI_ERROR (Status)) {
+      Print (L"Cannot edit the DT run configuration: %r\r\n", Status);
+      ShellPromptForResponse (ShellPromptResponseTypeEnterContinue, L"Press Enter to return to GRUB.\r\n", NULL);
+    }
+
+    if (Path != NULL) {
+      FreePool (Path);
+    }
+
+    return EFI_ERROR (Status) ? 1 : 0;
+  }
+
+  if ((Argc == 4) && (StrCmp (Argv[1], L"--verify-copy") == 0)) {
+    Status = DtVerifyCopy (Argv[2], Argv[3]);
+    if (EFI_ERROR (Status)) {
+      Print (L"Archive verification failed for %s: %r\r\n", Argv[2], Status);
+      return 1;
+    }
+
+    return 0;
+  }
+
+  if ((Argc != 2) || (Argv[1][0] == L'-')) {
+    Print (L"Usage: DtRunConfig.efi <config-path> | --edit | --verify-copy <source> <archive-directory>\r\n");
+    return 1;
+  }
+
+  Status = ReadSettings (Argv[1], &Config);
+  if (EFI_ERROR (Status)) {
+    Print (L"Unable to load %s: %r\r\n", Argv[1], Status);
+    return 1;
+  }
+
+  for (Index = 0; Index < DT_KEY_COUNT; Index++) {
+    Enabled = (BOOLEAN)dt_config_enabled (&Config, (unsigned int)Index);
+    Status  = AsciiStrToUnicodeStrS (dt_config_keys[Index], Name, ARRAY_SIZE (Name));
+    if (!EFI_ERROR (Status)) {
+      Status = ShellSetEnvironmentVariable (Name, Enabled ? L"1" : L"0", TRUE);
+    }
+
+    if (EFI_ERROR (Status)) {
+      Print (L"Could not publish DT setting %a: %r\r\n", dt_config_keys[Index], Status);
+      return 1;
+    }
+  }
+
+  return 0;
+}

@@ -23,6 +23,9 @@ for %m in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
 endfor
 
 :DebugRun
+if exist uefi_dump\dt_partial_dump.flag then
+    goto DEBUG_DUMP
+endif
 if exist uefi_dump then
     echo "UEFI debug logs already run"
     echo "Press any key to rerun UEFI debug logs"
@@ -77,5 +80,8 @@ else
         acpiview -s SSDT -d
     endif
     dh -d -v > dh.log
+    if exist dt_partial_dump.flag then
+        rm dt_partial_dump.flag
+    endif
 endif
 :Done
