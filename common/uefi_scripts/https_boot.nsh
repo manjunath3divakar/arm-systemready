@@ -16,6 +16,20 @@
 
 echo -off
 
+# A reset at any point after this leaves an attempt for Linux to collect.
+echo > \acs_tests\app\network_boot_in_progress.flag
+if not exist \acs_tests\app\network_boot_in_progress.flag then
+  echo "Cannot record the network boot attempt."
+  exit /b 1
+endif
+if exist \acs_tests\app\https_boot_pending.flag then
+  rm \acs_tests\app\https_boot_pending.flag
+  if exist \acs_tests\app\https_boot_pending.flag then
+    echo "Cannot consume the pending network boot request."
+    exit /b 1
+  endif
+endif
+
 # Logs all actions to: \acs_results_template\acs_results\network_boot\https_network_boot_console.log
 if not exist \acs_results_template then
   mkdir \acs_results_template
@@ -68,54 +82,29 @@ endif
 
 echo HOSTPATH=%HTTPS_IMAGE_HOSTPATH% >> %logfile%
 
-# locate ledge.efi and set in-progress flag
-set rc 1
-
-for %j in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 then
-  if exist FS%j:\acs_tests\app\ledge.efi then
-    FS%j:
-    echo ledge.efi found at \acs_tests\app\ledge.efi >> %logfile%
-
-    # create network_boot_in_progress flag
-    echo > \acs_tests\app\network_boot_in_progress.flag
-
-    # Decide arguments based on scheme:
-    # - http:  ledge.efi -s -u <hostpath> -f -l "ACS-Minimal Image"
-    # - else:  ledge.efi -s -u <hostpath> -l "ACS-Minimal Image"
-    if "%HTTPS_IMAGE_SCHEME%" == "http" then
-      echo Using HTTP mode (-f) >> %logfile%
-      \acs_tests\app\ledge.efi -s -u %HTTPS_IMAGE_HOSTPATH% -f -l "ACS-Minimal Image"
-    else
-      echo Using HTTPS/default mode >> %logfile%
-      \acs_tests\app\ledge.efi -s -u %HTTPS_IMAGE_HOSTPATH% -l "ACS-Minimal Image"
-    endif
-
-    set rc %lasterror%
-
-    # If ledge.efi returns with error, clean flag and fallback to Linux
-    if not %rc% == 0 then
-      echo [ERROR] ledge.efi failed rc=%rc% >> %logfile%
-      if exist \acs_tests\app\network_boot_in_progress.flag then
-        rm \acs_tests\app\network_boot_in_progress.flag
-      endif
-      goto FailAndExit
-    endif
-
-    # If ledge.efi returns with rc=0, just log and exit
-    echo ledge.efi launched successfully (rc=0). >> %logfile%
-    exit 0
-  endif
-endfor
-
-echo [ERROR] No ledge.efi found under FS?:\acs_tests\app\ >> %logfile%
-echo Expected path like FS1:\acs_tests\app\ledge.efi >> %logfile%
-
-goto FailAndExit
+if not exist \acs_tests\app\ledge.efi then
+  echo [ERROR] ledge.efi missing on the ACS boot volume. >> %logfile%
+  goto FailAndExit
+endif
+if "%HTTPS_IMAGE_SCHEME%" == "http" then
+  echo Using HTTP mode (-f) >> %logfile%
+  \acs_tests\app\ledge.efi -s -u %HTTPS_IMAGE_HOSTPATH% -f -l "ACS-Minimal Image"
+else
+  echo Using HTTPS/default mode >> %logfile%
+  \acs_tests\app\ledge.efi -s -u %HTTPS_IMAGE_HOSTPATH% -l "ACS-Minimal Image"
+endif
+if not %lasterror% == 0 then
+  echo [ERROR] ledge.efi failed rc=%lasterror% >> %logfile%
+  goto FailAndExit
+endif
+echo ledge.efi launched successfully (rc=0). >> %logfile%
+exit /b 0
 
 :FailAndExit
 echo Network boot failed, please check logs, exiting from the script >> %logfile%
-if exist \acs_tests\app\network_boot_in_progress.flag then
-  rm \acs_tests\app\network_boot_in_progress.flag
-endif
 echo > \acs_tests\app\network_boot_failed.flag
-exit 0
+if not exist \acs_tests\app\network_boot_failed.flag then
+  echo "Cannot record the network boot failure."
+  exit /b 1
+endif
+exit /b 0

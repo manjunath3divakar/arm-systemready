@@ -43,6 +43,9 @@ IMAGE_EFI_BOOT_FILES += "Bsa.efi;acs_tests/bsa/Bsa.efi \
                          debug_dump.nsh;acs_tests/debug/debug_dump.nsh \
                          startup.nsh;EFI/BOOT/startup.nsh \
                          acs_config.txt;acs_tests/config/acs_config.txt \
+                         dt_run_config.nsh;acs_tests/app/dt_run_config.nsh \
+                         acs_run_config_dt.cfg;acs_tests/config/acs_run_config_dt.cfg \
+                         DtRunConfig.efi;EFI/BOOT/DtRunConfig.efi \
                          system_config.txt;acs_tests/config/system_config.txt \
                          bbsr_startup.nsh;EFI/BOOT/bbsr_startup.nsh \
                          bbsr_SctStartup.nsh;acs_tests/bbr/bbsr_SctStartup.nsh \
@@ -72,6 +75,7 @@ do_sign_images() {
     sbsign --key $TEST_DB1_KEY --cert $TEST_DB1_CRT DO_SIGN/EFI/BOOT/Shell.efi --output DO_SIGN/EFI/BOOT/Shell.efi
     sbsign --key $TEST_DB1_KEY --cert $TEST_DB1_CRT DO_SIGN/EFI/BOOT/bootaa64.efi --output DO_SIGN/EFI/BOOT/bootaa64.efi
     sbsign --key $TEST_DB1_KEY --cert $TEST_DB1_CRT DO_SIGN/acs_tests/app/CapsuleApp.efi --output DO_SIGN/acs_tests/app/CapsuleApp.efi
+    sbsign --key $TEST_DB1_KEY --cert $TEST_DB1_CRT DO_SIGN/EFI/BOOT/DtRunConfig.efi --output DO_SIGN/EFI/BOOT/DtRunConfig.efi
     sbsign --key $TEST_DB1_KEY --cert $TEST_DB1_CRT DO_SIGN/acs_tests/app/UpdateVars.efi --output DO_SIGN/acs_tests/app/UpdateVars.efi
     sbsign --key $TEST_DB1_KEY --cert $TEST_DB1_CRT DO_SIGN/Image --output DO_SIGN/Image
 
@@ -94,6 +98,9 @@ do_sign_images() {
     echo "Copy back complete"
 }
 
+
+DT_BOOT_MENU := "${THISDIR}/../../recipes-acs/dt-run-config/files/dt_boot_menu.py"
+do_dir_deploy[file-checksums] += "${DT_BOOT_MENU}:True"
 
 do_dir_deploy() {
 
@@ -118,65 +125,19 @@ do_dir_deploy() {
     mkdir -p acs_results_template/fw
     wic cp acs_results_template ${DEPLOY_DIR_IMAGE}/${IMAGE_LINK_NAME}.wic:1/
 
-    #add bsa/bbr bootloder entry and set it has default boot
+    # Wic supplies the actual root PARTUUID. Rebuild the menu and both EFI
+    # launchers from one Linux command, including when this task is rerun.
+    BOOT_IMAGE="${DEPLOY_DIR_IMAGE}/${IMAGE_LINK_NAME}.wic:1"
+    wic cp "$BOOT_IMAGE/EFI/BOOT/grub.cfg" "${DEPLOY_DIR_IMAGE}/grub2.cfg"
+    python3 "${DT_BOOT_MENU}" "${DEPLOY_DIR_IMAGE}/grub2.cfg" "${DEPLOY_DIR_IMAGE}" dt-boot-menu
+    for name in grub.cfg startup.nsh bbsr_startup.nsh; do
+        wic cp "dt-boot-menu/$name" "$BOOT_IMAGE/EFI/BOOT/$name"
+    done
 
-    wic cp ${DEPLOY_DIR_IMAGE}/${IMAGE_LINK_NAME}.wic:1/EFI/BOOT/grub.cfg grub.cfg
-    wic cp ${DEPLOY_DIR_IMAGE}/${IMAGE_LINK_NAME}.wic:1/EFI/BOOT/grub.cfg ${DEPLOY_DIR_IMAGE}/grub2.cfg
-
-    LINUX_BOOT_CMD_TEMP=`grep -Po 'Image\s+[a-zA-Z]+=.*' < grub.cfg`
-    LINUX_BOOT_CMD=`echo $LINUX_BOOT_CMD_TEMP | head -1`
-
-    sed -i 's\ext4\ext4 earlycon video=efifb:off\g' grub.cfg
-
-    if grep  -Eq "menuentry.*bbr/bsa"  grub.cfg
-    then
-        echo "grub entry for bbr and bsa already present"
-    else
-        echo "menuentry 'bbr/bsa' {chainloader /EFI/BOOT/Shell.efi}"  >> grub.cfg
+    # Wic may also install a root-level startup.nsh on a fresh image.
+    if [ -f DO_SIGN/startup.nsh ]; then
+        wic rm "$BOOT_IMAGE/startup.nsh"
     fi
-
-    sed -i 's\default=boot\default=bbr/bsa\g' grub.cfg
-    sed -i 's\boot\Linux Boot\g' grub.cfg
-
-    if grep  -Eq "BBSR Compliance (Automation)"  grub.cfg
-    then
-        echo "grub entry for BBSR Compliance (Automation) already present"
-    else
-        echo "menuentry 'BBSR Compliance (Automation)' {chainloader /EFI/BOOT/Shell.efi -nostartup bbsr_startup.nsh}" >> grub.cfg
-    fi
-
-    sed -i "/menuentry 'Linux Boot'/,/}/{ /linux /a \
-    initrd /core-image-initramfs-boot-genericarm64.cpio.gz
-    }" grub.cfg
-
-    if grep -Eq "SCMI Compliance" grub.cfg
-    then
-        echo "grub entry for SCMI Compliance already present"
-    else
-        echo "menuentry 'SCMI Compliance' {linux /${LINUX_BOOT_CMD} scmi_acs; initrd /core-image-initramfs-boot-genericarm64.cpio.gz}" >> grub.cfg
-    fi
-
-    wic cp grub.cfg ${DEPLOY_DIR_IMAGE}/${IMAGE_LINK_NAME}.wic:1/EFI/BOOT/grub.cfg
-
-    # update startup.nsh linux command with command from grub.cfg
-    # since PARTUUID method is reliable
-
-    echo "LINUX_BOOT_CMD=$LINUX_BOOT_CMD"
-    LINUX_BOOT_CMD1=$(echo "$LINUX_BOOT_CMD" | sed 's/Image/Image initrd=\\\\core-image-initramfs-boot-genericarm64.cpio.gz/')
-    echo "LINUX_BOOT_CMD1=$LINUX_BOOT_CMD1"
-
-    wic cp ${DEPLOY_DIR_IMAGE}/${IMAGE_LINK_NAME}.wic:1/EFI/BOOT/startup.nsh startup.nsh
-    wic cp ${DEPLOY_DIR_IMAGE}/${IMAGE_LINK_NAME}.wic:1/EFI/BOOT/bbsr_startup.nsh bbsr_startup.nsh
-
-    sed  -i -E 's/Image.*LABEL.*=.*/'"${LINUX_BOOT_CMD1} earlycon video=efifb:off"'/g' startup.nsh
-    sed  -i -E 's/Image.*LABEL.*=.*/'"${LINUX_BOOT_CMD1} earlycon video=efifb:off secureboot "'/g' bbsr_startup.nsh
-
-    wic cp startup.nsh ${DEPLOY_DIR_IMAGE}/${IMAGE_LINK_NAME}.wic:1/EFI/BOOT/startup.nsh
-    wic cp bbsr_startup.nsh ${DEPLOY_DIR_IMAGE}/${IMAGE_LINK_NAME}.wic:1/EFI/BOOT/bbsr_startup.nsh
-
-    # remove additional startup.nsh from /boot partition
-    wic rm ${DEPLOY_DIR_IMAGE}/${IMAGE_LINK_NAME}.wic:1/startup.nsh
-
 
 }
 
