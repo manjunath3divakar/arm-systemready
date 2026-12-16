@@ -62,6 +62,10 @@ if [ -d "$RESULTS_DIR" ]; then
   if [ -f /mnt/acs_tests/config/acs_run_config.ini ]; then
     cp /mnt/acs_tests/config/acs_run_config.ini "$RESULTS_DIR/acs_summary/config/"
   fi
+  dt_config_path=${DT_RUN_CONFIG:-/mnt/acs_tests/config/acs_run_config_dt.cfg}
+  if [ -f /mnt/yocto_image.flag ] && [ -f "$dt_config_path" ]; then
+    cp "$dt_config_path" "$RESULTS_DIR/acs_summary/config/acs_run_config_dt.cfg"
+  fi
   # Copying systemready-commit.log into result directory
   if [ -f /mnt/acs_tests/systemready-commit.log ]; then
     cp /mnt/acs_tests/systemready-commit.log "$RESULTS_DIR/acs_summary/config/"

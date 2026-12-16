@@ -75,6 +75,9 @@ main() {
         return 0
     fi
 
+    # The returning network image must supply its own boot evidence.
+    rm -f "$RESULTS_DIR/lsblk.txt" "$RESULTS_DIR/blkid.txt" "$RESULTS_DIR/dmesg.txt" || return 1
+
     # Check system_config.txt
     if [ ! -f "${SYSTEM_CONFIG_FILE}" ]; then
         echo "system_config.txt not found at ${SYSTEM_CONFIG_FILE}; skipping Network boot setup."
@@ -177,7 +180,10 @@ EOF
     sleep 5
 
     # Set flag for UEFI startup_dt.nsh to run https_boot.nsh on next boot
-    : > "${HTTPS_PENDING_FLAG}"
+    : > "${HTTPS_PENDING_FLAG}" || return 1
+    if [ "${1:-}" = "--prepare-only" ]; then
+        return 0
+    fi
     echo "Created flag ${HTTPS_PENDING_FLAG}"
     echo "Rebooting system for Network boot via UEFI shell"
     sync

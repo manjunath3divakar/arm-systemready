@@ -1,0 +1,36 @@
+## @file
+# Copyright (c) 2026, Arm Limited or its affiliates. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+##
+
+[Defines]
+  INF_VERSION    = 0x00010006
+  BASE_NAME      = DtRunConfig
+  FILE_GUID      = 53fdfdec-6ebc-4752-841a-0682cd1d3fbb
+  MODULE_TYPE    = UEFI_APPLICATION
+  ENTRY_POINT    = ShellCEntryLib
+
+[Sources]
+  DtRunConfig.c
+  DtConfigEditor.h
+  DtConfigMenu.c
+  DtConfigSave.c
+  DtConfigVolume.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  ShellPkg/ShellPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DevicePathLib
+  MemoryAllocationLib
+  PrintLib
+  ShellCEntryLib
+  ShellLib
+  UefiBootServicesTableLib
+  UefiLib
+
+[Protocols]
+  gEfiLoadedImageProtocolGuid

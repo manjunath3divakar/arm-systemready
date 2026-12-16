@@ -98,7 +98,7 @@ Before starting the ACS build, ensure that the following requirements are met:
  `./build-scripts/build-systemready-dt-band-live-image.sh`
 
 6. If the above steps are successful, the bootable image will be available at <br />
-   `/path-to-arm-systemready/SystemReady-devicetree-band/Yocto/meta-woden/build/tmp/deploy/images/generic-arm64/systemready-dt_acs_live_image.wic.xz`
+   `/path-to-arm-systemready/SystemReady-devicetree-band/Yocto/meta-woden/build/tmp/deploy/images/genericarm64/systemready-dt_acs_live_image.wic.xz`
 
 Note: The image is generated in a compressed (.xz) format. The image must be uncompressed before it is used.<br />
 
@@ -154,6 +154,7 @@ This image comprises of 2 FAT file system partition recognized by UEFI: <br />
 │   │   ├── pfdi.efi
 │   │   ├── pfdi.nsh
 │   ├── config
+│   │   ├── acs_run_config_dt.cfg
 │   │   ├── acs_config.txt
 │   │   └── system_config.txt
 │   └── debug
@@ -242,14 +243,115 @@ incomplete pair is never trusted.
  │ Linux Boot                                    │
  │*bbr/bsa                                       │
  │ BBSR Compliance (Automation)                  │
+ │ SCMI Compliance                               │
 ```
  - **Linux Boot** : This option will boot the ACS Linux kernel and run the default Linux tool (linux debug dump, fwts, linux bsa, linux sbsa (if selected))
-   - noacs command line parameter: Edit the Linux Boot grub menu option and add **noacs** at the end of Linux Boot grub menu option, to boot into ACS Linux kernel without running the default Linux test suites.
-   - initcall_blacklist=psci_checker command line parameter: Edit the Linux Boot grub menu option and add **initcall_blacklist=psci_checker** to skip default linux psci_checker tool.
+   - For a one-time boot without Linux ACS suites, highlight **Linux Boot**, press **e**, append `noacs` to the `linux /Image` line, and press **Ctrl+X**. To also skip the built-in PSCI checker, append `noacs initcall_blacklist=psci_checker`.
  - **bbr/bsa** : This is **default** option and will run the automated compliance
    - UEFI compliance run - SCT, BSA UEFI, PFDI UEFI [Capsule Update](https://github.com/chetan-rathore/arm-systemready/blob/main/docs/Automatic_Capsule_Update_guide.md)
    - Boots to Linux and run Linux compliance run - FWTS, BSA Linux
  - **BBSR Compliance (Automation)** : This option will run the SCT and FWTS tests required for BBSR compliance, perform a Linux secure boot, and, if a TPM is present, evaluate the measured boot log. For the verification steps of BBSR ACS, refer to the [BBSR ACS Verification](../docs/BBSR_ACS_Verification.md).
+
+### Select which DT tests run
+
+Highlight a boot entry in GRUB and press `t` to edit its test selection.
+The checklist and a host text editor both edit
+`acs_tests/config/acs_run_config_dt.cfg` on the `BOOT_ACS` partition.
+For unattended runs, let the GRUB timeout start the default automation.
+
+#### Use the GRUB checklist
+
+The highlighted entry determines which stages the checklist displays.
+
+| Highlighted GRUB entry | Stages shown |
+| --- | --- |
+| Linux Boot | The 14 Linux stages, from Linux debug logs through reserved memory |
+| bbr/bsa | All 22 normal DT stages, including UEFI, capsule update, network boot and Linux |
+| BBSR Compliance (Automation) | BBSR SCT, BBSR FWTS and BBSR TPM |
+| SCMI Compliance | SCMI |
+
+Linux Boot and bbr/bsa share the same 14 Linux settings. For example,
+changing ethtool in either checklist changes it for both boot entries.
+Use bbr/bsa for checks that need firmware evidence, such as DTB alignment
+with the UEFI memory dump. Direct Linux Boot skips firmware collection.
+If a bbr/bsa run is in progress, Linux Boot opens the Linux prompt and
+leaves the saved run available to resume from bbr/bsa.
+
+| Key | Action |
+| --- | --- |
+| Up/Down or `k`/`j` | Move to a stage |
+| Space or Enter | Toggle the highlighted stage |
+| `s` | Save and return to the same GRUB entry |
+| `q` or Esc | Discard edits and return to the same GRUB entry |
+
+For example, highlight **BBSR Compliance (Automation)** and press `t`.
+Starting in Standard, press Down once and Space to clear **BBSR FWTS**.
+Press `s` to save, then Enter to boot BBSR with SCT and the TPM check
+selected. TPM evaluation requires a TPM. The first toggle in Standard
+enables Custom and carries over the effective selections for every group.
+To restore Standard, set `dt_selection_enabled=0` in the config file.
+
+If power is interrupted while saving, highlight a boot entry and press
+`t` to reopen the checklist. It
+restores the previous validated config from `acs_run_config_dt.cfg.bak`
+before displaying the stages. Fresh runs wait for recovery while
+`acs_run_config_dt.cfg.pending` exists. A run already in progress uses
+its saved selection.
+
+#### Edit the config on a host
+
+Mount the partition labelled `BOOT_ACS` on the host and open
+`acs_tests/config/acs_run_config_dt.cfg` in a text editor. Set
+`dt_selection_enabled=0` to use the standard automation. Set it to `1`
+to run only the stages marked `1` for the boot entry you choose.
+
+For example, to run only Linux ethtool and the block-device check, change
+these three lines in the shipped file and leave the other stage switches at
+zero.
+
+```text
+set dt_selection_enabled=1
+set dt_ethtool=1
+set dt_block_io=1
+```
+
+Save the file, unmount the partition, and boot the image. The default
+`bbr/bsa` entry reads the file automatically before SCT. BBSR reads the
+same file when you choose **BBSR Compliance (Automation)**, and the SCMI
+switch applies to **SCMI Compliance**. Direct Linux boots also use this
+file. An invalid value (such as `2` or `yes`), an unknown key, or a malformed
+line makes a fresh boot print the following warning before it starts the
+standard automation for the chosen entry.
+
+```text
+DT configuration contains invalid values or strings.
+Running default configuration.
+```
+
+The fallback uses the standard selection for the current run and leaves the
+editable file available for correction. If you open the checklist with
+`t`, it reports the invalid setting and returns to GRUB. Correct the file
+on `BOOT_ACS` before reopening the checklist.
+
+Normal and BBSR automation keep a copy of the selection for the current
+run. Reboots resume that selection. Edits made with either method take effect
+on the next fresh run. With selection enabled and every applicable switch
+at zero, the normal flow reaches the Linux prompt without starting a test.
+Linux saves the config used for the normal run in
+`acs_results_template/acs_results/acs_summary/config/`.
+
+Automation reuses the live results directory. A skipped test keeps its
+existing log. A test that runs again updates its results using that suite's
+usual behavior. For example, if UEFI BSA is selected and a previous BSA
+result exists, press any key within 10 seconds to rerun it. Let the prompt
+expire to keep the previous result. The summary can therefore include logs
+from earlier runs. Its saved selection describes the latest run.
+
+SCT and FWTS switches select whole suites. Supply the usual capsule inputs for
+an update and set the network boot URL in `system_config.txt` for HTTP(S)
+boot. Select UEFI BSA when the reserved-memory check needs its
+`BsaDevTree.dtb`. A partial run retains the usual compliance reporting for
+missing mandatory suites.
 
 ### ACS configs file
 - **acs_config.txt**: The file specifies the ARM specification version that the ACS tool suite complies with, and this information is included in the **System_Information** table of the **ACS_Summary.html** report.
