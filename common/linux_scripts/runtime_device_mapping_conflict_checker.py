@@ -35,6 +35,7 @@ exclusive access to runtime regions without interference from OS drivers.
 
 from __future__ import annotations
 
+import argparse
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -703,7 +704,7 @@ def extract_dts_mmio_ranges(root: Node) -> List[DtsRange]:
 # SECTION: Main Entry Point - Orchestration & Reporting
 # ============================================================================
 
-def main() -> None:
+def main(memmap_path: Path = MEMMAP_PATH) -> None:
     """
     Main entry point for runtime device mapping conflict detection.
 
@@ -722,7 +723,7 @@ def main() -> None:
     log("============================================================")
 
     log(f"INFO: Using DTS: {DTS_PATH}")
-    log(f"INFO: Using memmap: {MEMMAP_PATH}")
+    log(f"INFO: Using memmap: {memmap_path}")
     log(f"INFO: Writing log to: {OUT_LOG_PATH}")
 
     if not DTS_PATH.exists():
@@ -730,15 +731,15 @@ def main() -> None:
         log(f"RESULTS: WARNINGS")
         close_log()
         return
-    if not MEMMAP_PATH.exists():
-        log(f"DEBUG: Memmap file not found: {MEMMAP_PATH}")
+    if not memmap_path.exists():
+        log(f"DEBUG: Memmap file not found: {memmap_path}")
         log(f"RESULTS: WARNINGS")
         close_log()
         return
 
     # Read files (memmap often UTF-16LE)
     dts_text = read_text_smart(DTS_PATH)
-    mem_text = read_text_smart(MEMMAP_PATH)
+    mem_text = read_text_smart(memmap_path)
 
     # Parse
     mem_segs = parse_memmap(mem_text)
@@ -829,4 +830,6 @@ def main() -> None:
     close_log()
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Check UEFI runtime mappings against the device tree.")
+    parser.add_argument("--memmap", type=Path, default=MEMMAP_PATH, help="UEFI memory map log")
+    main(parser.parse_args().memmap)
