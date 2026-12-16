@@ -92,8 +92,7 @@ reset_attempt_state() {
   rm -f \
     "$CAPSULE_CHECK_FLAG" \
     "$CAPSULE_UNSUPPORTED_FLAG" \
-    "$CAPSULE_ERROR_FLAG" \
-    "$CAPSULE_ON_DISK_LOG"
+    "$CAPSULE_ERROR_FLAG"
 }
 
 generate_capsule_variants() {
@@ -269,6 +268,17 @@ generate_capsule_variants() {
 if ! mkdir -p "$CAPSULE_RESULTS_DIR"; then
   echo "Failed to create capsule result directory" >&2
   exit 1
+fi
+# Clear only evidence produced by this suite, once before a fresh generation.
+# UEFI and Linux append to the same attempt across capsule reboots.
+if [ ! -e "$CAPSULE_GENERATION_IN_PROGRESS" ]; then
+  rm -f "$CAPSULE_TEST_RESULTS_LOG" "$CAPSULE_ON_DISK_LOG" \
+        "$CAPSULE_RESULTS_DIR/capsule-update.log" || exit 1
+  for phase in before after; do
+    rm -f "$CAPSULE_RESULTS_DIR/smbiosview_${phase}_update.log" \
+          "$CAPSULE_RESULTS_DIR/CapsuleApp_ESRT_table_info_${phase}_update.log" \
+          "$CAPSULE_RESULTS_DIR/CapsuleApp_FMP_table_info_${phase}_update.log" || exit 1
+  done
 fi
 if ! : >> "$CAPSULE_TEST_RESULTS_LOG"; then
   echo "Failed to initialize capsule test results log" >&2

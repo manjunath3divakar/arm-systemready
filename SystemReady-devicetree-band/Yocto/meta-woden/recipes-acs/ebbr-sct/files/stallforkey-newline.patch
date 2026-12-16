@@ -1,0 +1,19 @@
+Subject: [PATCH] StallForKey: finish the countdown on its own line
+
+Keep the timer prompts on one line and move to the next line before
+returning to the caller. The caller often echoes a shorter message.
+
+Upstream-Status: Pending
+
+--- a/uefi-sct/SctPkg/Application/StallForKey/StallForKey.c
++++ b/uefi-sct/SctPkg/Application/StallForKey/StallForKey.c
+@@ -144,6 +144,9 @@
+   //
+   // Done
+   //
++  // Move off the countdown line before the calling script prints.
++  SctPrint (L"\r\n");
++
+   if (Seconds == 0) {
+     return EFI_TIMEOUT;
+   } else {

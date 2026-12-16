@@ -17,45 +17,39 @@
 # limitations under the License.
 
 
-# Ensure logs are created by minimal image
-
 RESULTS_DIR="/mnt/acs_results_template/acs_results/network_boot"
 RESULTS_LOG="${RESULTS_DIR}/network_boot_results.log"
+APP_DIR="/mnt/acs_tests/app"
 
-status="PASSED"
+mkdir -p "${RESULTS_DIR}" || exit 1
 
-mkdir -p "${RESULTS_DIR}"
-
-# Linux results log must exist
-if [ ! -f "${RESULTS_LOG}" ]; then
-    echo "network_boot_results.log: FAILED (not found under ${RESULTS_DIR})" | tee -a "${RESULTS_LOG}"
-    echo "Network_Boot_Result: FAILED" | tee -a "${RESULTS_LOG}"
-    exit 0
+status="FAILED"
+if [ -f "${APP_DIR}/network_boot_failed.flag" ]; then
+    detail="Network boot handoff: FAILED (firmware could not launch the network image)"
+elif [ ! -f "${APP_DIR}/network_boot_success.flag" ]; then
+    detail="Network boot handoff: FAILED (network image did not confirm completion)"
+elif [ ! -f "${RESULTS_LOG}" ] || ! grep -Fqx '[INFO] network_boot_checks' "${RESULTS_LOG}"; then
+    detail="network_boot_results.log: FAILED (setup log missing under ${RESULTS_DIR})"
+else
+    detail="Logs captured: PASSED (lsblk, blkid and dmesg logs exist)"
+    status="PASSED"
+    for evidence in lsblk.txt blkid.txt dmesg.txt; do
+        if [ ! -f "${RESULTS_DIR}/${evidence}" ] || [ ! -s "${RESULTS_DIR}/${evidence}" ]; then
+            detail="Logs captured: FAILED (missing or empty log: ${evidence})"
+            status="FAILED"
+            break
+        fi
+    done
 fi
 
-cat "${RESULTS_LOG}"
-echo
-# Check LSBLK/BLKID/DMESG log presence
-if [ "${status}" = "PASSED" ]; then
-    if [ -f "${RESULTS_DIR}/lsblk.txt" ] && \
-       [ -f "${RESULTS_DIR}/blkid.txt" ] && \
-       [ -f "${RESULTS_DIR}/dmesg.txt" ]; then
-
-        echo "Logs captured: PASSED (lsblk, blkid and dmesg logs exist)" | tee -a "${RESULTS_LOG}"
-
-    else
-        echo "Logs captured: FAILED (expected lsblk.txt, blkid.txt, dmesg.txt)" \
-        | tee -a "${RESULTS_LOG}"
-
-        status="FAILED"
+result=$(printf '%s\n' "${detail}" "Network_Boot_Result: ${status}")
+if [ -f "${RESULTS_LOG}" ]; then
+    cat "${RESULTS_LOG}" || exit 1
+    # A reset can occur after recording the result and before clearing flags.
+    previous=$(tail -n 2 "${RESULTS_LOG}") || exit 1
+    if [ "${previous}" = "${result}" ]; then
+        exit 0
     fi
 fi
-
-echo
-
-# Final PASS/FAIL result
-if [ "${status}" = "PASSED" ]; then
-    echo "Network_Boot_Result: PASSED" | tee -a "${RESULTS_LOG}"
-else
-    echo "Network_Boot_Result: FAILED" | tee -a "${RESULTS_LOG}"
-fi
+printf '%s\n' "${result}" >> "${RESULTS_LOG}" || exit 1
+printf '%s\n' "${result}"

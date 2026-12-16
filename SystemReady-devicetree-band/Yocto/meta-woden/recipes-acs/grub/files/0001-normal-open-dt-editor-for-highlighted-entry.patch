@@ -1,0 +1,78 @@
+Subject: [PATCH] normal: open the DT editor for the highlighted ACS entry
+
+Let the DT image tag its four boot entries with a profile and supply the
+acs_dt_configure function. Dispatch t using the highlighted index before
+ordinary hotkeys. On return, redraw the same selection. Other entries keep
+their existing hotkeys.
+
+Upstream-Status: Inappropriate [SystemReady DT image integration]
+
+--- a/grub-core/normal/menu.c
++++ b/grub-core/normal/menu.c
+@@ -564,6 +564,46 @@
+   grub_refresh ();
+ }
+ 
++/* Only entries tagged by the DT image opt in to the selection editor.  */
++static char *
++dt_editor_profile (grub_menu_entry_t entry)
++{
++  struct grub_menu_entry_class *cls;
++
++  if (!entry)
++    return NULL;
++  for (cls = entry->classes; cls; cls = cls->next)
++    {
++      if (grub_strcmp (cls->name, "acs-dt-linux") == 0
++          || grub_strcmp (cls->name, "acs-dt-normal") == 0
++          || grub_strcmp (cls->name, "acs-dt-bbsr") == 0
++          || grub_strcmp (cls->name, "acs-dt-scmi") == 0)
++        return cls->name + sizeof ("acs-dt-") - 1;
++    }
++  return NULL;
++}
++
++/* The configured function starts the EFI editor and returns to this menu.  */
++static void
++dt_editor_open (grub_menu_entry_t entry, char *profile)
++{
++  grub_script_function_t func;
++  int errs_before = grub_err_printed_errors;
++  char *args[] = { profile, NULL };
++
++  menu_fini ();
++  if (!entry->restricted || grub_auth_check_authentication (entry->users) == 0)
++    {
++      func = grub_script_function_find ("acs_dt_configure");
++      if (func)
++        grub_script_function_call (func, 1, args);
++    }
++  if (grub_errno)
++    grub_print_error ();
++  if (errs_before != grub_err_printed_errors)
++    grub_wait_after_message ();
++}
++
+ #define GRUB_MENU_PAGE_SIZE 10
+ 
+ /* Show the menu and handle menu entry selection.  Returns the menu entry
+@@ -789,6 +829,19 @@
+ 	      {
+ 		int entry;
+ 
++		if (c == 't')
++		  {
++		    grub_menu_entry_t highlighted =
++		      grub_menu_get_entry (menu, current_entry);
++		    char *profile = dt_editor_profile (highlighted);
++
++		    if (profile)
++		      {
++			dt_editor_open (highlighted, profile);
++			goto refresh;
++		      }
++		  }
++
+ 		entry = get_entry_index_by_hotkey (menu, c);
+ 		if (entry >= 0)
+ 		  {
