@@ -122,6 +122,7 @@ This image comprise of single FAT file system partition recognized by UEFI: <br 
 │   ├── app
 │   │   ├── CapsuleApp.efi
 │   │   ├── PcieOptionRomArchAudit.efi
+│   │   ├── Runtime64KiBPageAttributeCheck.efi
 │   │   └── standalone_uefi.nsh
 │   ├── bbr
 │   │   ├── SCT
@@ -166,8 +167,8 @@ This image comprise of single FAT file system partition recognized by UEFI: <br 
   - startup.nsh - uefi automation run startup file
   - startup_ee.nsh - uefi execution environment startup file
 - acs_tests contains executable files and configs related for test suites
-  - app directory contains CapsuleApp.efi, PcieOptionRomArchAudit.efi, and standalone_uefi.nsh
-  - app/standalone_uefi.nsh runs the CapsuleApp information dump and PCIe option ROM architecture audit after the debug dump, including when the debug dump is skipped. CapsuleApp logs are written to acs_results_template/acs_results/app_output. The PCIe audit log is written to acs_results_template/acs_results/uefi_dump/PcieOptionRomArchAudit.log.
+  - app directory contains CapsuleApp.efi, PcieOptionRomArchAudit.efi, Runtime64KiBPageAttributeCheck.efi, and standalone_uefi.nsh
+  - app/standalone_uefi.nsh runs the CapsuleApp information dump, PCIe option ROM architecture audit, and the runtime 64 KiB page attribute check after the debug dump, including when the debug dump is skipped. CapsuleApp logs are written to acs_results_template/acs_results/app_output. The PCIe audit log is written to acs_results_template/acs_results/uefi_dump/PcieOptionRomArchAudit.log. The runtime 64 KiB page attribute check log is written to acs_results_template/acs_results/uefi/runtime_64k_page_attributes.log.
   - bbr directory contains SCT related bianries and sequence files
   - bbsr-keys contains cryptographic keys for secure boot and testing secure firmware updates
   - bsa directory contains bsa uefi executable for bsa compliance
@@ -331,4 +332,3 @@ SystemReady ACS is distributed under Apache v2.0 License.
 --------------
 
 *Copyright (c) 2022-2026, Arm Limited and Contributors. All rights reserved.*
-

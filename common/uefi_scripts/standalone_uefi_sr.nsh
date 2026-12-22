@@ -68,4 +68,20 @@ else
     echo "ERROR: PcieOptionRomArchAudit.efi not present in FS%s:\acs_tests\app"
 endif
 
+cd FS%s:\acs_results_template\acs_results
+if not exist uefi then
+    mkdir uefi
+endif
+if exist uefi then
+    cd uefi
+    if exist FS%s:\acs_tests\app\Runtime64KiBPageAttributeCheck.efi then
+        echo "Running Runtime64KiBPageAttributeCheck standalone app"
+        FS%s:\acs_tests\app\Runtime64KiBPageAttributeCheck.efi
+    else
+        echo "ERROR: Runtime64KiBPageAttributeCheck.efi not present in FS%s:\acs_tests\app"
+    endif
+else
+    echo "ERROR: Unable to create the uefi results directory."
+endif
+
 :Done
