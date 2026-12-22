@@ -131,6 +131,7 @@ This image comprises of 2 FAT file system partition recognized by UEFI: <br />
 │   │   ├── https_boot.nsh
 │   │   ├── ledge.efi
 │   │   ├── standalone_uefi.nsh
+│   │   ├── Runtime64KiBPageAttributeCheck.efi
 │   │   ├── UpdateVars.efi
 │   │   └── UefiDump.efi
 │   ├── bbr
@@ -177,8 +178,8 @@ This image comprises of 2 FAT file system partition recognized by UEFI: <br />
   - grub.cfg - grub config file
   - startup.nsh - uefi automation run startup file
 - acs_tests contains executable files and configs related for test suites
-  - app directory contains CapsuleApp.efi, UefiDump.efi, FfaComplianceTest.efi, and standalone_uefi.nsh
-  - app/standalone_uefi.nsh runs the CapsuleApp information dump, EBBR profile table dump, and FF-A compliance check after the debug dump, including when the debug dump is skipped. CapsuleApp logs are written to acs_results_template/acs_results/app_output. The EBBR and FF-A logs are written to acs_results_template/acs_results/uefi_dump/ebbr_profile_table.log and FfaComplianceTest.log.
+  - app directory contains CapsuleApp.efi, UefiDump.efi, FfaComplianceTest.efi, Runtime64KiBPageAttributeCheck.efi, and standalone_uefi.nsh
+  - app/standalone_uefi.nsh runs the CapsuleApp information dump, EBBR profile table dump, FF-A compliance check, and the runtime 64 KiB page attribute check after the debug dump, including when the debug dump is skipped. CapsuleApp logs are written to acs_results_template/acs_results/app_output. The EBBR and FF-A logs are written to acs_results_template/acs_results/uefi_dump/ebbr_profile_table.log and FfaComplianceTest.log. The runtime 64 KiB page attribute check log is written to acs_results_template/acs_results/uefi/runtime_64k_page_attributes.log.
   - app/capsule_update.nsh is uefi script for capsule update
   - bbr directory contains SCT related binaries and sequence files
   - bbsr-keys contains cryptographic keys for secure boot and testing secure firmware updates
