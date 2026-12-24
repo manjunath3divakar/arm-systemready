@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 
 # Copyright (c) 2023-2026, Arm Limited or its affiliates. All rights reserved.
 # SPDX-License-Identifier : Apache-2.0
@@ -53,6 +53,18 @@ if [ -f /mnt/acs_tests/bbr/boot_tolinuxprompt.flag ]; then
   echo "Please press <Enter> to continue ..."
   echo -e -n "\n"
   exit 0
+fi
+
+# Check for a continuation before the existing boot flags are consumed.
+linux_done=/mnt/acs_tests/app/linux_run_complete.flag
+resume_linux=false
+if [ -f "$linux_done" ]; then
+    for marker in /mnt/acs_tests/app/{network_boot_*,https_boot_pending,capsule_update_*}.flag; do
+        if [ -f "$marker" ]; then
+            resume_linux=true
+            break
+        fi
+    done
 fi
 
 for flag in network_boot_success.flag network_boot_failed.flag network_boot_in_progress.flag https_boot_pending.flag
@@ -117,9 +129,19 @@ if [ $ADDITIONAL_CMD_OPTION != "noacs" ]; then
     fi
 
     if [ $check_flag -eq 0 ]; then
-      if [ ! -f /mnt/acs_tests/app/linux_run_complete.flag ]; then
-        touch /mnt/acs_tests/app/linux_run_complete.flag
-      
+      if [ "$resume_linux" = false ]; then
+        # A stale marker must not suppress tests after an interrupted run.
+        rm -f "$linux_done" || exit 1
+        run_bsa=true
+        run_post_scripts=true
+        bsa_args=()
+        dt_config=/mnt/acs_tests/config/acs_run_config_dt.ini
+        if [ -f "$dt_config" ]; then
+          settings=$(python3 /usr/bin/Parser.py --dt "$dt_config") || exit 1
+          read -r run_bsa run_post_scripts options <<< "$settings"
+          read -r -a bsa_args <<< "$options"
+        fi
+
         #LINUX DEBUG DUMP
         echo "Collecting Linux debug logs"
         LINUX_DUMP_DIR="/mnt/acs_results_template/acs_results/linux_dump"
@@ -169,13 +191,15 @@ if [ $ADDITIONAL_CMD_OPTION != "noacs" ]; then
         echo "FWTS test execution - Completed"
 
 
-        #LINUX BSA RUN
-        mkdir -p /mnt/acs_results_template/acs_results/linux_acs/bsa_acs_app
-        if [ -f /lib/modules/*/kernel/bsa_acs/bsa_acs.ko ]; then
+        # Linux BSA
+        if [ "$run_bsa" != true ]; then
+          echo "BSA is disabled in acs_run_config_dt.ini."
+        elif [ -f /lib/modules/*/kernel/bsa_acs/bsa_acs.ko ]; then
+          mkdir -p /mnt/acs_results_template/acs_results/linux_acs/bsa_acs_app
           echo "Running Linux BSA tests"
           insmod /lib/modules/*/kernel/bsa_acs/bsa_acs.ko
           echo "$DT_VERSION" > /mnt/acs_results_template/acs_results/linux_acs/bsa_acs_app/BSALinuxResults.log
-          bsa --skip-dp-nic-ms >> /mnt/acs_results_template/acs_results/linux_acs/bsa_acs_app/BSALinuxResults.log
+          bsa --skip-dp-nic-ms "${bsa_args[@]}" >> /mnt/acs_results_template/acs_results/linux_acs/bsa_acs_app/BSALinuxResults.log
           dmesg | sed -n 'H; /PE_INFO/h; ${g;p;}' > /mnt/acs_results_template/acs_results/linux_acs/bsa_acs_app/BsaResultsKernel.log
           sync
           sleep 5
@@ -294,7 +318,9 @@ if [ $ADDITIONAL_CMD_OPTION != "noacs" ]; then
 
 
         # SYSTEMREADY-SCRIPTS running
-        if [ -d "/mnt/acs_results_template" ]; then
+        if [ "$run_post_scripts" != true ]; then
+          echo "Post-scripts are disabled in acs_run_config_dt.ini."
+        elif [ -d "/mnt/acs_results_template" ]; then
           echo "Running post scripts check "
           cd /mnt/acs_results_template
           mkdir -p /mnt/acs_results_template/acs_results/post-script
@@ -308,10 +334,10 @@ if [ $ADDITIONAL_CMD_OPTION != "noacs" ]; then
           /usr/bin/systemready-scripts/check-sr-results.py --cache-dir /usr/bin \
            --linux-url "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-${KERNEL_VERSION}.tar.xz" --dir /mnt/acs_results_template 2>&1 | tee /mnt/acs_results_template/acs_results/post-script/post-script.log
           cd -
+          sync
+          sleep 10
+          echo "Post scripts check - Completed"
         fi
-        sync
-        sleep 10
-        echo "Post scripts check - Completed"
 
         # Run the runtime mapping checker that checks overlaps between RT_Code, RT_data and MMIO with DTS nodes
         echo "Running Runtime Device Mapping Conflict Test"
@@ -332,6 +358,9 @@ if [ $ADDITIONAL_CMD_OPTION != "noacs" ]; then
         else
           echo "WARNING: Skipping Devicetree Reserved Memory Map Compliance Test (missing checker)"
         fi
+
+        # Mark Linux tests complete only when ready for the reboot stages.
+        touch "$linux_done" || exit 1
 
         # NETWORK BOOT script
         pushd /usr/bin
@@ -490,6 +519,7 @@ if [ $ADDITIONAL_CMD_OPTION != "noacs" ]; then
       if [ -f /mnt/acs_tests/config/acs_config.txt ]; then
         cp /mnt/acs_tests/config/acs_config.txt /mnt/acs_results_template/acs_results/acs_summary/config/
       fi
+      rm -f "$linux_done" || exit 1
       echo "Please wait acs results are syncing on storage medium."
       sync
       sleep 60
