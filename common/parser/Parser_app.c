@@ -82,11 +82,6 @@
  typedef struct
  {
      BOOLEAN Enabled;
- } GENERIC_CONFIG;
- 
- typedef struct
- {
-     BOOLEAN Enabled;
  } SCRT_CONFIG;
  
  EFI_STATUS ReadFileContent(IN EFI_FILE_PROTOCOL *File, OUT CHAR8 **Content, OUT UINTN *ContentSize);
@@ -103,8 +98,6 @@
  SBSA_CONFIG *ParseSbsaConfig(CHAR16 *ConfigFileContent);
  CHAR16 *GenerateSbsaCommandString(SBSA_CONFIG *SbsaConfig);
  INTN EFIAPI run_sbsa_logic(UINTN Argc, IN CHAR16 **Argv);
- GENERIC_CONFIG *ParseGenericConfig(CHAR16 *ConfigFileContent);
- INTN EFIAPI run_generic_logic(UINTN Argc, IN CHAR16 **Argv);
  SCRT_CONFIG *ParseScrtConfig(CHAR16 *ConfigFileContent);
  CHAR16 *GenerateScrtCommandString(SCRT_CONFIG *ScrtConfig);
  INTN EFIAPI run_scrt_logic(UINTN Argc, IN CHAR16 **Argv);
@@ -112,6 +105,19 @@
 CHAR16 *GenerateBbsrSctCommandString(BBSR_SCT_CONFIG *BbsrSctConfig);
 INTN EFIAPI run_bbsr_sct_logic(UINTN Argc, IN CHAR16 **Argv);
  EFI_STATUS LocateConfigFile(EFI_FILE_HANDLE *Root, EFI_FILE_HANDLE *File);
+
+ // INI option names and boolean values are case-insensitive; allow CRLF files.
+ static BOOLEAN ConfigTextEquals(CONST CHAR16 *Value, CONST CHAR16 *Expected)
+ {
+     while (*Expected != L'\0' && CharToUpper(*Value) == CharToUpper(*Expected)) {
+         ++Value;
+         ++Expected;
+     }
+     while (*Value == L' ' || *Value == L'\t' || *Value == L'\r') {
+         ++Value;
+     }
+     return *Expected == L'\0' && *Value == L'\0';
+ }
  
  EFI_STATUS ReadFileContent(IN EFI_FILE_PROTOCOL *File, OUT CHAR8 **Content, OUT UINTN *ContentSize)
  {
@@ -377,8 +383,8 @@ INTN EFIAPI run_bbsr_sct_logic(UINTN Argc, IN CHAR16 **Argv);
  
                  // Handle key-value pairs
                  if (Value != NULL && *Value != L'\0') {
-                     if (StrnCmp(Key, L"automation_bsa_run", 18) == 0) {
-                         if (StrnCmp(Value, L"true", 4) == 0) {
+                     if (ConfigTextEquals(Key, L"automation_bsa_run")) {
+                         if (ConfigTextEquals(Value, L"true")) {
                              BsaConfig->BsaEnabled = TRUE;
                          } else {
                              BsaConfig->BsaEnabled = FALSE;
@@ -736,8 +742,8 @@ INTN EFIAPI run_bbsr_sct_logic(UINTN Argc, IN CHAR16 **Argv);
 
                  // Handle key-value pairs
                  if (Value != NULL && *Value != L'\0') {
-                     if (StrnCmp(Key, L"automation_vbsa_run", 19) == 0) {
-                         if (StrnCmp(Value, L"true", 4) == 0) {
+                     if (ConfigTextEquals(Key, L"automation_vbsa_run")) {
+                         if (ConfigTextEquals(Value, L"true")) {
                              VbsaConfig->VbsaEnabled = TRUE;
                          } else {
                              VbsaConfig->VbsaEnabled = FALSE;
@@ -1238,9 +1244,9 @@ INTN EFIAPI run_bbsr_sct_logic(UINTN Argc, IN CHAR16 **Argv);
                  // Handle key-value pairs
                  if (Value != NULL && *Value != L'\0')
                  {
-                     if (StrnCmp(Key, L"automation_sbsa_run", 19) == 0)
+                     if (ConfigTextEquals(Key, L"automation_sbsa_run"))
                      {
-                         if (StrnCmp(Value, L"true", 4) == 0)
+                         if (ConfigTextEquals(Value, L"true"))
                          {
                              SbsaConfig->SbsaEnabled = TRUE;
                          }
@@ -1495,9 +1501,9 @@ INTN EFIAPI run_bbsr_sct_logic(UINTN Argc, IN CHAR16 **Argv);
                  // Handle key-value pairs
                  if (Value != NULL && *Value != L'\0')
                  {
-                     if (StrnCmp(Key, L"automation_sct_run", 18) == 0)
+                     if (ConfigTextEquals(Key, L"automation_sct_run"))
                      {
-                         if (StrnCmp(Value, L"true", 4) == 0)
+                         if (ConfigTextEquals(Value, L"true"))
                          {
                              SctConfig->Enabled = TRUE;
                          }
@@ -1543,6 +1549,26 @@ INTN EFIAPI run_bbsr_sct_logic(UINTN Argc, IN CHAR16 **Argv);
      return SctConfig;
  }
  
+ // A minimal Custom INI need not contain sequence files for disabled suites.
+ static EFI_STATUS NoSctSequence(BOOLEAN Enabled, CONST CHAR16 *RunFlag, CONST CHAR16 *Command)
+ {
+     EFI_STATUS Status = ShellSetEnvironmentVariable(RunFlag, L"false", TRUE);
+     if (EFI_ERROR(Status)) {
+         return Status;
+     }
+     if (ShellGetEnvironmentVariable(Command) != NULL) {
+         Status = ShellSetEnvironmentVariable(Command, L"", TRUE);
+         if (EFI_ERROR(Status)) {
+             return Status;
+         }
+     }
+     if (Enabled) {
+         Print(L"ERROR: %s is enabled but no SCT sequence file was configured.\n", RunFlag);
+         return EFI_INVALID_PARAMETER;
+     }
+     return EFI_SUCCESS;
+ }
+
  CHAR16 *GenerateSctCommandString(SCT_CONFIG *SctConfig){
      CHAR16 *CommandString = NULL;
      UINTN CommandStringLength = 0;
@@ -1614,12 +1640,20 @@ INTN EFIAPI run_bbsr_sct_logic(UINTN Argc, IN CHAR16 **Argv);
          return EFI_OUT_OF_RESOURCES;
      }
  
+     if (!SctConfig->SctUiMode &&
+         (SctConfig->SequenceFile == NULL || ConfigTextEquals(SctConfig->SequenceFile, L""))) {
+         Status = NoSctSequence(SctConfig->Enabled, L"automation_sct_run", L"SctCommand");
+         goto SctCleanup;
+     }
+
      // Generate SCT command string
      CHAR16 *SctCommandString = GenerateSctCommandString(SctConfig);
      if (SctCommandString == NULL)
      {
          Print(L"Failed to generate SCT command string\n");
-         FreePool(SctConfig->SequenceFile);
+         if (SctConfig->SequenceFile != NULL) {
+             FreePool(SctConfig->SequenceFile);
+         }
          FreePool(SctConfig);
          FreePool(ConfigFileContent);
          FreePool(Content);
@@ -1664,251 +1698,193 @@ INTN EFIAPI run_bbsr_sct_logic(UINTN Argc, IN CHAR16 **Argv);
          Root->Close(Root);
          return (INTN)Status;
      }
-     // Clean up
-     //FreePool(SctCommandString);
-     FreePool(SctConfig->SequenceFile);
+ SctCleanup:
+     if (SctConfig->SequenceFile != NULL) {
+         FreePool(SctConfig->SequenceFile);
+     }
      FreePool(SctConfig);
      FreePool(ConfigFileContent);
      FreePool(Content);
      File->Close(File);
      Root->Close(Root);
-     FreePool(Handles);
- 
-     return EFI_SUCCESS;
+     return Status;
  }
  
- GENERIC_CONFIG *ParseGenericConfig(CHAR16 *ConfigFileContent){
-     GENERIC_CONFIG *GenericConfig = NULL;
-     CHAR16 *Line = ConfigFileContent;
-     BOOLEAN genericSection = FALSE;
- 
-     // Allocate memory for SCT config
-     GenericConfig = AllocateZeroPool(sizeof(GENERIC_CONFIG));
-     if (GenericConfig == NULL)
-     {
-         Print(L"Error: Unable to allocate memory for SCT config\n");
-         return NULL;
+ static CHAR8 *TrimRunValue(CHAR8 *Text)
+ {
+     CHAR8 *End;
+     while (*Text == ' ' || *Text == '\t') {
+         ++Text;
      }
- 
-     // Initialize SCT config
-     GenericConfig->Enabled = FALSE;
- 
-     // Split config file content into lines
-     while (*Line != L'\0')
-     {
-         // Find the end of the current line
-         CHAR16 *EndOfLine = Line;
-         while (*EndOfLine != L'\n' && *EndOfLine != L'\0')
-         {
-             EndOfLine++;
-         }
- 
-         // Create a temporary string for the current line
-         UINTN LineLength = (UINTN)(EndOfLine - Line);
-         CHAR16 *TempLine = AllocatePool((LineLength + 1) * sizeof(CHAR16));
-         if (TempLine == NULL)
-         {
-             Print(L"Error: Unable to allocate memory for temporary line\n");
-             return NULL;
-         }
-         StrnCpyS(TempLine, (LineLength + 1), Line, LineLength);
-         TempLine[LineLength] = L'\0'; // Ensure null-termination
- 
-         // Check if line starts with [GENERIC]
-         if (StrnCmp(TempLine, L"[AUTOMATION]", 5) == 0)
-         {
-             genericSection = TRUE;
-         }
- 
-         if (genericSection)
-         {
-             // Remove leading and trailing whitespaces
-             CHAR16 *StartOfLine = TempLine;
-             while ((*StartOfLine == L' ') || (*StartOfLine == L'\t'))
-             {
-                 StartOfLine++;
-             }
-             CHAR16 *EndOfTempLine = StartOfLine;
-             while (*EndOfTempLine != L'\0')
-             {
-                 EndOfTempLine++;
-             }
-             EndOfTempLine--;
-             while ((EndOfTempLine > StartOfLine) && ((*EndOfTempLine == L' ') || (*EndOfTempLine == L'\t')))
-             {
-                 *EndOfTempLine = L'\0';
-                 EndOfTempLine--;
-             }
- 
-             // SbsaSkip empty lines
-             if (*StartOfLine == L'\0')
-             {
-                 FreePool(TempLine);
-                 if (*EndOfLine != L'\0')
-                 {
-                     Line = EndOfLine + 1;
-                 }
-                 else
-                 {
-                     Print(L"Error: Unexpected end of file...\n");
-                     break;
-                 }
-                 continue;
-             }
- 
-             // Split line into key-value pair
-             CHAR16 *EqualSign = StartOfLine;
-             while (*EqualSign != L'=' && *EqualSign != L'\0')
-             {
-                 EqualSign++;
-             }
- 
-             if (*EqualSign == L'=')
-             {
-                 CHAR16 *Key = StartOfLine;
-                 *EqualSign = L'\0'; // Null-terminate the Key string
-                 CHAR16 *Value = EqualSign + 1;
- 
-                 // Remove leading and trailing whitespaces from key and value
-                 CHAR16 *EndOfKey = Key;
-                 while (*EndOfKey != L'\0')
-                 {
-                     EndOfKey++;
-                 }
-                 EndOfKey--;
-                 while ((EndOfKey > Key) && ((*EndOfKey == L' ') || (*EndOfKey == L'\t')))
-                 {
-                     *EndOfKey = L'\0';
-                     EndOfKey--;
-                 }
- 
-                 CHAR16 *EndOfValue = Value;
-                 while (*EndOfValue != L'\0')
-                 {
-                     EndOfValue++;
-                 }
-                 EndOfValue--; // Point to the last character of the string
- 
-                 while ((*Value == L' ') || (*Value == L'\t'))
-                 {
-                     Value++;
-                 }
- 
-                 while ((EndOfValue > Value) && ((*EndOfValue == L' ') || (*EndOfValue == L'\t')))
-                 {
-                     *EndOfValue = L'\0';
-                     EndOfValue--;
-                 }
- 
-                 // Handle key-value pairs
-                 if (Value != NULL && *Value != L'\0')
-                 {
-                     if (StrnCmp(Key, L"config_enabled_for_automation_run", 33) == 0)
-                     {
-                         if (StrnCmp(Value, L"true", 4) == 0)
-                         {
-                             GenericConfig->Enabled = TRUE;
-                         }
-                         else
-                         {
-                             GenericConfig->Enabled = FALSE;
-                         }
-                     }
-                 }
-             }
-         }
-        FreePool(TempLine);
+     End = Text + AsciiStrLen(Text);
+     while (End > Text && (End[-1] == ' ' || End[-1] == '\t' || End[-1] == '\r')) {
+         *--End = '\0';
+     }
+     return Text;
+ }
 
- 
-         // Move to the next line
-         if (*EndOfLine != L'\0')
-         {
-             Line = EndOfLine + 1;
+ static EFI_STATUS SetRunProfile(CHAR8 *Content)
+ {
+     BOOLEAN Custom = FALSE, Server = FALSE, Virtual = FALSE, Vbsa = FALSE;
+     BOOLEAN NewProfile = FALSE;
+     CONST CHAR8 *InvalidPresetFlag = NULL;
+     CONST CHAR8 *InvalidSuiteFlag = NULL, *AutomationValue = NULL, *CustomAlias = NULL;
+     CONST CHAR8 *CustomRunValue = NULL;
+     static CONST struct { CONST CHAR8 *Section; CONST CHAR8 *Key; CONST CHAR8 *Name; } SuiteFlags[] = {
+         {"[BSA]", "automation_bsa_run", "BSA"}, {"[VBSA]", "automation_vbsa_run", "VBSA"},
+         {"[SBSA]", "automation_sbsa_run", "SBSA"}, {"[SCT]", "automation_sct_run", "SCT"},
+         {"[SCRT]", "automation_scrt_run", "SCRT"}, {"[FWTS]", "automation_fwts_run", "FWTS"},
+         {"[SBMR]", "automation_sbmr_in_band_run", "SBMR-IB"}, {"[SBMR]", "automation_sbmr_out_of_band_run", "SBMR-OOB"},
+         {"[BBSR_SCT]", "automation_bbsr_sct_run", "BBSR-SCT"}, {"[BBSR_FWTS]", "automation_bbsr_fwts_run", "BBSR-FWTS"},
+         {"[BBSR_TPM]", "automation_bbsr_tpm_run", "BBSR-TPM"}
+     };
+     BOOLEAN Selected[ARRAY_SIZE(SuiteFlags)] = { FALSE };
+     CHAR8 *Section = "", *Next, *Key, *Value;
+     EFI_STATUS Status;
+
+     while (Content != NULL) {
+         Next = AsciiStrStr(Content, "\n");
+         if (Next != NULL) {
+             *Next++ = '\0';
          }
-         else
-         {
-             Print(L"Error: Unexpected end of file...\n");
-             break;
+         Key = TrimRunValue(Content);
+         Content = Next;
+         if (*Key == '[') {
+             Section = Key;
+             continue;
+         }
+         Value = AsciiStrStr(Key, "=");
+         if (Value == NULL) {
+             continue;
+         }
+         *Value++ = '\0';
+         Key = TrimRunValue(Key);
+         Value = TrimRunValue(Value);
+
+         BOOLEAN *Flag = NULL;
+         if (AsciiStrCmp(Section, "[AUTOMATION]") == 0) {
+             if (AsciiStriCmp(Key, "custom_run") == 0) {
+                 CustomRunValue = Value;
+                 NewProfile = TRUE;
+             } else if (AsciiStriCmp(Key, "config_enabled_for_custom_run") == 0) {
+                 CustomAlias = Value;
+                 NewProfile = TRUE;
+             } else if (AsciiStriCmp(Key, "config_enabled_for_automation_run") == 0) {
+                 AutomationValue = Value;
+             } else if (AsciiStriCmp(Key, "server_run") == 0) {
+                 Flag = &Server;
+                 NewProfile = TRUE;
+             } else if (AsciiStriCmp(Key, "virtual_run") == 0) {
+                 Flag = &Virtual;
+                 NewProfile = TRUE;
+             }
+         } else {
+             // Custom execution must reject malformed suite switches before starting SCT.
+             for (UINTN Index = 0; Index < ARRAY_SIZE(SuiteFlags); ++Index) {
+                 if (AsciiStrCmp(Section, SuiteFlags[Index].Section) != 0 ||
+                     AsciiStriCmp(Key, SuiteFlags[Index].Key) != 0) {
+                     continue;
+                 }
+                 BOOLEAN Enabled = (AsciiStriCmp(Value, "true") == 0);
+                 Selected[Index] = Enabled;
+                 if (!Enabled && AsciiStriCmp(Value, "false") != 0) {
+                     InvalidSuiteFlag = Key;
+                 }
+                 if (AsciiStrCmp(Section, "[VBSA]") == 0) {
+                     Vbsa = Enabled;
+                 }
+                 break;
+             }
+         }
+         if (Flag != NULL) {
+             if (AsciiStriCmp(Value, "true") == 0) {
+                 *Flag = TRUE;
+             } else if (AsciiStriCmp(Value, "false") == 0) {
+                 *Flag = FALSE;
+             } else if (InvalidPresetFlag == NULL) {
+                 // The Custom switch may appear later in the INI.
+                 InvalidPresetFlag = Key;
+             }
          }
      }
-     return GenericConfig;
+
+     // Archived INIs keep their previous precedence; custom_run overrides both spellings.
+     CONST CHAR8 *CustomValue = AutomationValue != NULL ? AutomationValue : CustomAlias;
+     if (CustomRunValue != NULL) {
+         CustomValue = CustomRunValue;
+     }
+     if (CustomValue != NULL) {
+         Custom = (AsciiStriCmp(CustomValue, "true") == 0);
+         if (NewProfile && !Custom && AsciiStriCmp(CustomValue, "false") != 0) {
+             Print(L"ERROR: %a must be true or false\n", CustomRunValue != NULL ? "custom_run" : AutomationValue != NULL ?
+                   "config_enabled_for_automation_run" : "config_enabled_for_custom_run");
+             return EFI_INVALID_PARAMETER;
+         }
+     }
+     CONST CHAR8 *InvalidFlag = Custom ? InvalidSuiteFlag : InvalidPresetFlag;
+     if (NewProfile && InvalidFlag != NULL) {
+         Print(L"ERROR: %a must be true or false\n", InvalidFlag);
+         return EFI_INVALID_PARAMETER;
+     }
+     if (!Custom && Server && Virtual) {
+         Print(L"ERROR: server_run and virtual_run cannot both select a preset\n");
+         return EFI_INVALID_PARAMETER;
+     }
+
+     // Suite launchers use their default command for presets and the INI for custom runs.
+     Status = ShellSetEnvironmentVariable(L"config_enabled_for_automation_run", Custom ? L"true" : L"false", TRUE);
+     if (!EFI_ERROR(Status)) {
+         Status = ShellSetEnvironmentVariable(L"server_run", Server ? L"true" : L"false", TRUE);
+     }
+     if (!EFI_ERROR(Status)) {
+         Status = ShellSetEnvironmentVariable(L"run_vbsa", (Custom ? Vbsa : Virtual) ? L"true" : L"false", TRUE);
+     }
+     if (!EFI_ERROR(Status) && NewProfile) {
+         Print(L"ACS run selection: %s run\n",
+               Custom ? L"Custom" : Server ? L"Server" : Virtual ? L"Virtual" : L"Default");
+         if (Custom) {
+             Print(L"INFO: server_run and virtual_run are ignored for suite selection.\n");
+             BOOLEAN Any = FALSE;
+             Print(L"INFO: Selected suites:");
+             for (UINTN Index = 0; Index < ARRAY_SIZE(SuiteFlags); ++Index) {
+                 if (Selected[Index]) {
+                     Print(L" %a", SuiteFlags[Index].Name);
+                     Any = TRUE;
+                 }
+             }
+             Print(Any ? L"\n" : L" none\n");
+         } else {
+             Print(L"INFO: Selected suites: %s\n", Server ?
+                   L"BSA SBSA SCT SCRT FWTS SBMR-IB SBMR-OOB BBSR-SCT BBSR-FWTS BBSR-TPM" :
+                   Virtual ? L"VBSA SCT SCRT FWTS" : L"BSA SCT SCRT FWTS");
+         }
+     }
+     return Status;
  }
- 
- INTN EFIAPI run_generic_logic(UINTN Argc, IN CHAR16 **Argv){
-     EFI_STATUS Status;
-     EFI_FILE_HANDLE Root = NULL, File = NULL;
-     EFI_HANDLE *Handles = NULL;
-     CHAR8 *Content = NULL;
-     UINTN ContentSize = 0;
-     CHAR16 *ConfigFileContent = NULL;
-     CHAR16 *SetShellVariable = NULL;
- 
-    // Locate and open the config file
-    Status = LocateConfigFile(&Root, &File);
-    if (EFI_ERROR(Status))
-    {
-        Print(L"Failed to locate config file: %r\n", Status);
-        return Status;
-    }
-     // Read the file content
-     Status = ReadFileContent(File, &Content, &ContentSize);
-     if (EFI_ERROR(Status))
-     {
-         Print(L"Error reading file content: %r\n", Status);
-         File->Close(File);
-         Root->Close(Root);
-         FreePool(Handles);
-         FreePool(Content);
+
+ static EFI_STATUS ReadRunProfile(SHELL_FILE_HANDLE File)
+ {
+     UINT64 FileSize;
+     UINTN Size;
+     CHAR8 *Content;
+     EFI_STATUS Status = ShellGetFileSize(File, &FileSize);
+     if (EFI_ERROR(Status)) {
          return Status;
      }
- 
-     // Convert ASCII content to Unicode
-     ConfigFileContent = AllocateZeroPool((AsciiStrLen(Content) + 1) * sizeof(CHAR16));
-     AsciiStrToUnicodeStrS(Content, ConfigFileContent, AsciiStrLen(Content) + 1);
- 
-     // Parse SCT configuration
-     GENERIC_CONFIG *GenericConfig = ParseGenericConfig(ConfigFileContent);
-     if (GenericConfig == NULL)
-     {
-         Print(L"Failed to parse SCT configuration\n");
-         FreePool(ConfigFileContent);
-         FreePool(Content);
-         File->Close(File);
-         Root->Close(Root);
-         FreePool(Handles);
+     if (FileSize >= MAX_UINTN) {
+         return EFI_BAD_BUFFER_SIZE;
+     }
+     Size = (UINTN)FileSize;
+     Content = AllocateZeroPool(Size + 1);
+     if (Content == NULL) {
          return EFI_OUT_OF_RESOURCES;
      }
- 
-     // Set SctEnableDisable environment variable
-     if (GenericConfig->Enabled)
-     {
-        SetShellVariable =  L"true";
+     Status = ShellReadFile(File, &Size, Content);
+     if (!EFI_ERROR(Status)) {
+         Status = SetRunProfile(Content);
      }
-     else
-     {
-        SetShellVariable =  L"false";      
-     }
-     Status = ShellSetEnvironmentVariable(L"config_enabled_for_automation_run", SetShellVariable, TRUE);
-     
-     if (EFI_ERROR(Status))
-     {
-         Print(L"Failed to set environment variable: %r\n", Status);
-         FreePool(GenericConfig);
-         FreePool(ConfigFileContent);
-         FreePool(Content);
-         File->Close(File);
-         Root->Close(Root);
-         FreePool(Handles);
-         return (INTN)Status;
-     }
-     FreePool(GenericConfig);
-     FreePool(ConfigFileContent);
      FreePool(Content);
-     File->Close(File);
-     Root->Close(Root);
-     FreePool(Handles);
- 
-     return EFI_SUCCESS;
+     return Status;
  }
  
  SCRT_CONFIG *ParseScrtConfig(CHAR16 *ConfigFileContent){
@@ -2037,9 +2013,9 @@ INTN EFIAPI run_bbsr_sct_logic(UINTN Argc, IN CHAR16 **Argv);
                  // Handle key-value pairs
                  if (Value != NULL && *Value != L'\0')
                  {
-                     if (StrnCmp(Key, L"automation_scrt_run", 19) == 0)
+                     if (ConfigTextEquals(Key, L"automation_scrt_run"))
                      {
-                         if (StrnCmp(Value, L"true", 4) == 0)
+                         if (ConfigTextEquals(Value, L"true"))
                          {
                              ScrtConfig->Enabled = TRUE;
                          }
@@ -2272,9 +2248,9 @@ INTN EFIAPI run_bbsr_sct_logic(UINTN Argc, IN CHAR16 **Argv);
                 // Handle key-value pairs
                 if (Value != NULL && *Value != L'\0')
                 {
-                    if (StrnCmp(Key, L"automation_bbsr_sct_run", 23) == 0)
+                    if (ConfigTextEquals(Key, L"automation_bbsr_sct_run"))
                     {
-                        if (StrnCmp(Value, L"true", 4) == 0)
+                        if (ConfigTextEquals(Value, L"true"))
                         {
                             BbsrSctConfig->BbsrSctEnabled = TRUE;
                         }
@@ -2368,6 +2344,11 @@ INTN EFIAPI run_bbsr_sct_logic(UINTN Argc, IN CHAR16 **Argv){
         return EFI_OUT_OF_RESOURCES;
     }
 
+    if (BbsrSctConfig->SequenceFile == NULL || ConfigTextEquals(BbsrSctConfig->SequenceFile, L"")) {
+        Status = NoSctSequence(BbsrSctConfig->BbsrSctEnabled, L"automation_bbsr_sct_run", L"BbsrSctCommand");
+        goto BbsrSctCleanup;
+    }
+
     // Generate BBSR_SCT command string
     CHAR16 *BbsrSctCommandString = GenerateBbsrSctCommandString(BbsrSctConfig);
     if (BbsrSctCommandString == NULL)
@@ -2421,15 +2402,16 @@ INTN EFIAPI run_bbsr_sct_logic(UINTN Argc, IN CHAR16 **Argv){
         return (INTN)Status;
     }
     
-    FreePool(BbsrSctConfig->SequenceFile);
+ BbsrSctCleanup:
+    if (BbsrSctConfig->SequenceFile != NULL) {
+        FreePool(BbsrSctConfig->SequenceFile);
+    }
     FreePool(BbsrSctConfig);
     FreePool(ConfigFileContent);
     FreePool(Content);
     File->Close(File);
     Root->Close(Root);
-    FreePool(Handles);
-
-    return EFI_SUCCESS;
+    return Status;
 }
 
  EFI_STATUS LocateConfigFile(EFI_FILE_HANDLE *Root, EFI_FILE_HANDLE *File)
@@ -2487,10 +2469,344 @@ INTN EFIAPI run_bbsr_sct_logic(UINTN Argc, IN CHAR16 **Argv){
      return EFI_NOT_FOUND;
  }
  
+// DT uses a separate file. The first five entries are the section switches.
+#define DT_CONFIG_FILE_NAME L"\\acs_tests\\config\\acs_run_config_dt.ini"
+
+enum {
+    DtCustom, DtSct, DtBsa, DtPfdi, DtPost, DtSequence,
+    DtModules, DtLevel, DtSelect, DtSkip, DtVerbose, DtCount
+};
+
+static CONST struct {
+    CONST CHAR8 *Section;
+    CONST CHAR8 *Key;
+} DtOptions[DtCount] = {
+    { "[AUTOMATION]", "custom_run" },
+    { "[SCT]", "automation_sct_run" },
+    { "[BSA]", "automation_bsa_run" },
+    { "[PFDI]", "automation_pfdi_run" },
+    { "[POST_SCRIPTS]", "automation_post_scripts_run" },
+    { "[SCT]", "sct_sequence_file" },
+    { "[BSA]", "bsa_modules" },
+    { "[BSA]", "bsa_level" },
+    { "[BSA]", "bsa_select_rules" },
+    { "[BSA]", "bsa_skip_rules" },
+    { "[BSA]", "bsa_verbose" }
+};
+
+// The shell editor can save ASCII or UTF-16LE. Decode in place for both
+// viewing and parsing, reopening the file each time after an edit.
+static EFI_STATUS ReadDtIni(CHAR8 **Text)
+{
+    SHELL_FILE_HANDLE File;
+    UINT64 FileSize;
+    UINTN Size, Offset = 0, Step = 1, Length = 0;
+    UINT8 *Data;
+    EFI_STATUS Status = ShellOpenFileByName(DT_CONFIG_FILE_NAME, &File, EFI_FILE_MODE_READ, 0);
+    if (EFI_ERROR(Status)) {
+        return Status;
+    }
+    Status = ShellGetFileSize(File, &FileSize);
+    if (EFI_ERROR(Status) || FileSize > SIZE_64KB) {
+        ShellCloseFile(&File);
+        return EFI_ERROR(Status) ? Status : EFI_BAD_BUFFER_SIZE;
+    }
+    Size = (UINTN)FileSize;
+    Data = AllocatePool(Size + 1);
+    if (Data == NULL) {
+        ShellCloseFile(&File);
+        return EFI_OUT_OF_RESOURCES;
+    }
+    Status = ShellReadFile(File, &Size, Data);
+    ShellCloseFile(&File);
+    if (EFI_ERROR(Status) || Size != FileSize) {
+        FreePool(Data);
+        return EFI_DEVICE_ERROR;
+    }
+
+    if (Size >= 2 && Data[0] == 0xff && Data[1] == 0xfe) {
+        Offset = 2;
+        Step = 2;
+    } else if (Size >= 3 && Data[0] == 0xef && Data[1] == 0xbb && Data[2] == 0xbf) {
+        Offset = 3;
+    }
+    for (; Offset < Size; Offset += Step) {
+        UINT8 Ch = Data[Offset];
+        if ((Step == 2 && (Offset + 1 >= Size || Data[Offset + 1] != 0)) ||
+            (Ch == '\r' && (Offset + Step >= Size || Data[Offset + Step] != '\n')) ||
+            (Ch < ' ' && Ch != '\r' && Ch != '\n' && Ch != '\t') || Ch > '~') {
+            FreePool(Data);
+            return EFI_UNSUPPORTED;
+        }
+        if (Ch != '\r') {
+            Data[Length++] = Ch;
+        }
+    }
+    Data[Length] = 0;
+    *Text = (CHAR8 *)Data;
+    return EFI_SUCCESS;
+}
+
+static CHAR8 *NextConfigLine(CHAR8 **Text)
+{
+    CHAR8 *Line = *Text;
+    CHAR8 *End = AsciiStrStr(Line, "\n");
+    if (End != NULL) {
+        *End++ = 0;
+    }
+    *Text = End;
+    return Line;
+}
+
+static BOOLEAN ParseDtIni(CHAR8 *Text, CHAR8 **Values, BOOLEAN *Enabled)
+{
+    CONST CHAR8 *Section = "";
+    UINTN Seen = 0;
+    BOOLEAN Legacy = FALSE;
+
+    while (Text != NULL) {
+        CHAR8 *Line = TrimRunValue(NextConfigLine(&Text));
+        UINTN Index;
+
+        if (*Line == 0 || *Line == '#' || *Line == ';') {
+            continue;
+        }
+        if (*Line == '[') {
+            for (Index = DtCustom; Index <= DtPost; ++Index) {
+                if (AsciiStrCmp(Line, DtOptions[Index].Section) == 0) {
+                    break;
+                }
+            }
+            if (Index > DtPost || (Seen & (1U << Index))) {
+                return FALSE;
+            }
+            Seen |= 1U << Index;
+            Section = Line;
+            continue;
+        }
+
+        CHAR8 *Value = AsciiStrStr(Line, "=");
+        if (Value == NULL) {
+            return FALSE;
+        }
+        *Value++ = 0;
+        CHAR8 *Key = TrimRunValue(Line);
+        if (AsciiStriCmp(Key, "custom_run_flag") == 0) {
+            Key = "custom_run";
+            Legacy = TRUE;
+        }
+        for (Index = 0; Index < DtCount; ++Index) {
+            if (AsciiStriCmp(Key, DtOptions[Index].Key) == 0 &&
+                AsciiStrCmp(Section, DtOptions[Index].Section) == 0) {
+                break;
+            }
+        }
+        if (Index == DtCount || Values[Index] != NULL) {
+            Print(L"Unknown or duplicate DT setting: %a %a\n", Section, Key);
+            return FALSE;
+        }
+        Values[Index] = TrimRunValue(Value);
+    }
+
+    for (UINTN Index = DtCustom; Index <= DtPost; ++Index) {
+        CONST CHAR8 *Value = Values[Index];
+        if (Value == NULL && Index != DtCustom) {
+            continue;
+        }
+        if (Value != NULL && AsciiStriCmp(Value, Legacy ? "1" : "true") == 0) {
+            Enabled[Index] = TRUE;
+        } else if (Value == NULL || AsciiStriCmp(Value, Legacy ? "0" : "false") != 0) {
+            Print(L"Invalid or missing %a. Expected %a.\n", DtOptions[Index].Key,
+                  Legacy ? "0 or 1" : "true or false");
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+static BOOLEAN ValidBsaList(CHAR8 *Value, BOOLEAN Modules)
+{
+    static CONST CHAR8 *CONST Names[] = {
+        "PE", "GIC", "SMMU", "MEM_MAP", "PERIPHERAL", "TIMER", "WATCHDOG", "PCIE",
+        "POWER_WAKEUP", "PMU", "RAS", "NIST", "MPAM", "ETE", "TPM"
+    };
+
+    if (AsciiStrLen(Value) > 255) {
+        return FALSE;
+    }
+    while (TRUE) {
+        CHAR8 *End = AsciiStrStr(Value, ",");
+        UINTN Length = End == NULL ? AsciiStrLen(Value) : (UINTN)(End - Value);
+        if (Modules) {
+            UINTN Index;
+            for (Index = 0; Index < ARRAY_SIZE(Names); ++Index) {
+                if (AsciiStrLen(Names[Index]) == Length &&
+                    AsciiStrnCmp(Value, Names[Index], Length) == 0) {
+                    break;
+                }
+            }
+            if (Index == ARRAY_SIZE(Names)) {
+                return FALSE;
+            }
+        } else {
+            if (Length < 3 || AsciiStrnCmp(Value, "B_", 2) != 0) {
+                return FALSE;
+            }
+            for (UINTN Index = 2; Index < Length; ++Index) {
+                CHAR8 Ch = Value[Index];
+                if (!(Ch >= 'a' && Ch <= 'z') && !(Ch >= 'A' && Ch <= 'Z') &&
+                    !(Ch >= '0' && Ch <= '9') && Ch != '_') {
+                    return FALSE;
+                }
+            }
+        }
+        if (End == NULL) {
+            return TRUE;
+        }
+        Value = End + 1;
+    }
+}
+
+static BOOLEAN ValidBsaOption(UINTN Index, CHAR8 *Value)
+{
+    if (Index == DtLevel) {
+        return AsciiStrCmp(Value, "1") == 0;
+    }
+    if (Index == DtVerbose) {
+        return Value[0] >= '1' && Value[0] <= '5' && Value[1] == 0;
+    }
+    return ValidBsaList(Value, Index == DtModules);
+}
+
+static INTN RunDtConfig(VOID)
+{
+    static CONST CHAR16 *CONST Switches[] = { L"dt_sct", L"dt_bsa", L"dt_pfdi" };
+    static CONST CHAR16 *CONST Options[] = { L"-m", L"-l", L"-r", L"-skip", L"-v" };
+    CHAR8 *Values[DtCount] = { NULL };
+    BOOLEAN Enabled[DtPost + 1] = { FALSE };
+    CHAR8 *Text = NULL;
+    CONST CHAR16 *Sequence = L"EBBR.seq";
+    // Three lists of up to 255 characters, plus flags and numeric arguments.
+    CHAR16 Args[800] = { 0 };
+    UINTN Length = 0;
+    EFI_STATUS Status;
+
+    Status = ReadDtIni(&Text);
+    if (EFI_ERROR(Status) || !ParseDtIni(Text, Values, Enabled)) {
+        Print(L"DT config is unreadable or invalid. Running default configuration.\n");
+        Enabled[DtCustom] = FALSE;
+    }
+
+    if (Enabled[DtCustom] && Enabled[DtSct] && Values[DtSequence] != NULL) {
+        if (AsciiStrCmp(Values[DtSequence], "EBBR_manual.seq") == 0) {
+            Sequence = L"EBBR_manual.seq";
+        } else if (AsciiStrCmp(Values[DtSequence], "EBBR.seq") != 0) {
+            Print(L"Invalid sct_sequence_file. Using EBBR.seq.\n");
+        }
+    }
+    if (Enabled[DtCustom] && Enabled[DtBsa]) {
+        for (UINTN Index = DtModules; Index <= DtVerbose; ++Index) {
+            CHAR8 *Value = Values[Index];
+            if (Value == NULL || *Value == 0) {
+                continue;
+            }
+            if (!ValidBsaOption(Index, Value)) {
+                Print(L"Invalid %a. Using the BSA default for this option.\n", DtOptions[Index].Key);
+                continue;
+            }
+            Length += UnicodeSPrint(Args + Length, (ARRAY_SIZE(Args) - Length) * sizeof(CHAR16),
+                                    L" %s %a", Options[Index - DtModules], Value);
+        }
+    }
+    if (Text != NULL) {
+        FreePool(Text);
+    }
+
+    Status = ShellSetEnvironmentVariable(L"dt_sequence", Sequence, TRUE);
+    if (!EFI_ERROR(Status)) {
+        // The shell deletes a variable when its value is empty.
+        Status = ShellSetEnvironmentVariable(L"dt_bsa_args", Length == 0 ? L" " : Args, TRUE);
+    }
+    for (UINTN Index = 0; Index < ARRAY_SIZE(Switches) && !EFI_ERROR(Status); ++Index) {
+        BOOLEAN Run = !Enabled[DtCustom] || Enabled[DtSct + Index];
+        Status = ShellSetEnvironmentVariable(Switches[Index], Run ? L"true" : L"false", TRUE);
+    }
+    return EFI_ERROR(Status) ? 1 : 0;
+}
+
+static EFI_STATUS ViewDtConfig(VOID)
+{
+    CHAR8 *Text, *Line;
+    EFI_STATUS Status = ReadDtIni(&Text);
+    if (EFI_ERROR(Status)) {
+        Print(L"Could not read the DT config: %r\n", Status);
+        return Status;
+    }
+    Line = Text;
+    while (Line != NULL) {
+        Print(L"%a\n", NextConfigLine(&Line));
+    }
+    FreePool(Text);
+    return EFI_SUCCESS;
+}
+
+// Reopen the saved file on every view. Ignore control keys left by the editor.
+static INTN DtConfigMenu(VOID)
+{
+    EFI_INPUT_KEY Key;
+    UINTN Index;
+    EFI_STATUS Status, CommandStatus;
+
+    while (TRUE) {
+        Print(L"\nOptions:\n1. View Config\n2. Update Config\n3. Exit\nEnter your choice: ");
+        while (TRUE) {
+            Status = gBS->WaitForEvent(1, &gST->ConIn->WaitForKey, &Index);
+            if (EFI_ERROR(Status)) {
+                return (INTN)Status;
+            }
+            Status = gST->ConIn->ReadKeyStroke(gST->ConIn, &Key);
+            if (Status == EFI_NOT_READY) {
+                continue;
+            }
+            if (EFI_ERROR(Status)) {
+                return (INTN)Status;
+            }
+            if (Key.ScanCode == SCAN_NULL && Key.UnicodeChar >= L'1' && Key.UnicodeChar <= L'3') {
+                break;
+            }
+        }
+        if (Key.UnicodeChar == L'3') {
+            Print(L"\nExiting Parser APP.\n");
+            return 0;
+        }
+        if (Key.UnicodeChar == L'1') {
+            Print(L"\nFull Config File Content:\n\n");
+            ViewDtConfig();
+            continue;
+        }
+        Print(L"\nUpdating Config Values:\nF2 saves the file. F3 returns to the menu.\n");
+        CommandStatus = EFI_SUCCESS;
+        Status = ShellExecute(&gImageHandle, L"edit " DT_CONFIG_FILE_NAME, FALSE, NULL, &CommandStatus);
+        if (EFI_ERROR(Status) || CommandStatus != EFI_SUCCESS) {
+            Print(L"Config editor failed: %r\n", EFI_ERROR(Status) ? Status : CommandStatus);
+        }
+    }
+}
+
  INTN EFIAPI ShellAppMain(IN UINTN Argc, IN CHAR16 **Argv)
  {
      EFI_STATUS Status;
      SHELL_FILE_HANDLE FileHandle;
+
+     if (Argc == 2 && StrCmp(Argv[1], L"-dt") == 0) {
+         return RunDtConfig();
+     }
+     if (Argc == 2 && StrCmp(Argv[1], L"-dt-view") == 0) {
+         return (INTN)ViewDtConfig();
+     }
+     if (Argc == 2 && StrCmp(Argv[1], L"-dt-menu") == 0) {
+         return DtConfigMenu();
+     }
 
      // Attempt to open the config file
      Status = ShellOpenFileByName(CONFIG_FILE_NAME, &FileHandle, EFI_FILE_MODE_READ, 0);
@@ -2499,6 +2815,12 @@ INTN EFIAPI run_bbsr_sct_logic(UINTN Argc, IN CHAR16 **Argv){
          return Status; // Return error if file is missing
      }
  
+     if (Argc == 2 && StrCmp(Argv[1], L"-automation") == 0) {
+         Status = ReadRunProfile(FileHandle);
+         ShellCloseFile(&FileHandle);
+         return Status;
+     }
+
      // Close the file since it exists
      ShellCloseFile(&FileHandle);
 
@@ -2607,10 +2929,6 @@ INTN EFIAPI run_bbsr_sct_logic(UINTN Argc, IN CHAR16 **Argv){
      else if (StrCmp(Argv[1], L"-scrt") == 0)
      {
          return run_scrt_logic(Argc, Argv);
-     }
-     else if (StrCmp(Argv[1], L"-automation") == 0)
-     {
-         return run_generic_logic(Argc, Argv);
      }
      else if (StrCmp(Argv[1], L"-bbsr_sct") == 0)
      {
